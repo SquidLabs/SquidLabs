@@ -42,13 +42,13 @@ public class DomainEdgeCaseTests
     }
 
     [Fact]
-    public void A_transient_entity_keeps_its_hash_code()
+    public void Transient_entities_do_not_share_one_hash_code()
     {
-        var colourway = new Colourway();
-        var set = new HashSet<Colourway> { colourway };
+        // Without the reference-hash fallback every transient entity would hash to Combine(type, default)
+        // and a set of new entities would degrade to a list.
+        var hashes = Enumerable.Range(0, 100).Select(_ => new Colourway().GetHashCode()).ToHashSet();
 
-        Assert.Contains(colourway, set);
-        Assert.Equal(colourway.GetHashCode(), colourway.GetHashCode());
+        Assert.True(hashes.Count > 90, $"only {hashes.Count} distinct hash codes for 100 transient entities");
     }
 
     [Theory]

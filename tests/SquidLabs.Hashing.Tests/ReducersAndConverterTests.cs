@@ -33,6 +33,8 @@ public class ReducersAndConverterTests
         Assert.Equal(new byte[] { 5, 6, 0, 0 }, new byte[] { 5, 6 }.ReduceBytesToSize(4));
     }
 
+    // Only proves the UTC conversion on a machine whose zone is not UTC (CI and containers usually are UTC);
+    // there a Local DateTime has the same clock time as the UTC one. The kind bits are checked everywhere.
     [Fact]
     public void The_same_instant_gives_the_same_bytes_whatever_its_kind()
     {
