@@ -6,13 +6,15 @@ Targets .NET 10.
 
 ## DDD and CQRS core
 
-The core follows a "DDD with light CQRS" style: commands load an aggregate through EF Core, change it and save it with its domain events in one transaction; queries read read models directly and never load aggregates. There is no mediator.
+The core follows a "DDD with light CQRS" style: commands load an aggregate through EF Core, change it and save it with its domain events in one transaction; queries read read models directly and never load aggregates.
+
+Requests go through a mediator in the style of MassTransit's request client: `IRequestClient<TRequest>.GetResponse<T>()` sends to an `IRequestHandler<TRequest>`, which answers with `context.RespondAsync(...)`. Pipeline steps (`IRequestPipeline<TRequest>`) run around the handler like middleware. The first transport is in memory (`InjectionRequestClient`, resolved from DI); the message context (message, request, correlation and conversation ids, addresses, timeouts) is kept so a broker transport can be added behind the same interfaces later. Handlers can also be injected and called directly through `ICommandHandler`/`IQueryHandler`.
 
 | Package | What it gives you |
 | --- | --- |
 | `SquidLabs.Tentacles.Domain` | `Entity<TId>`, `AggregateRoot<TId>` (domain events + `Version`), `ValueObject` records with no identity, `DomainEvent` (UUIDv7 ids), `[DomainEventName]`, `Result`/`Error`. Ships the analyzers below. |
 | `SquidLabs.Tentacles.Domain.Analyzers` | SL001: value objects must be records. SL002: value object properties must be structs, enums, strings or other value objects. |
-| `SquidLabs.Tentacles.Application` | `ICommand`/`ICommand<T>`/`IQuery<T>`, `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. |
+| `SquidLabs.Tentacles.Application` | The mediator: `IRequest`, `IRequestClient<T>` with an in-memory `InjectionRequestClient`, `IRequestHandler<T>`, `IRequestPipeline<T>`, `RequestTimeout`. `ICommand`/`ICommand<T>`/`IQuery<T>` (which are requests), `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. |
 | `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()` and `AddOutbox()` for the model. |
 
 ### Wiring it up
@@ -22,7 +24,12 @@ services.AddTentaclesOutbox(typeof(Style).Assembly);              // event seria
 services.AddDbContext<ProductDbContext>((sp, o) => o.UseNpgsql(cs).UseTentacles(sp));
 services.AddUnitOfWork<ProductDbContext>();
 services.AddScoped<IRepository<Style, StyleId>, StyleRepository>();
-services.AddHandlersFromAssemblyContaining<RenameStyleHandler>(); // all command and query handlers
+services.AddHandlersFromAssemblyContaining<RenameStyleHandler>(); // all request, command and query handlers
+services.AddRequestClient();                                      // in-memory mediator
+services.AddRequestPipeline(typeof(LoggingPipeline<>));           // runs around every request
+
+// In an endpoint:
+var response = await client.GetResponse<StyleDto, StyleNotFound>(new GetStyle(id), ct);
 
 // In ProductDbContext.OnModelCreating, after configuring the entities:
 modelBuilder.AddOutbox();                 // table "outbox_event" by default
