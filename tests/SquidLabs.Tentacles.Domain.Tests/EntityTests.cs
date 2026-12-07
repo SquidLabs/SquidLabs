@@ -1,78 +1,38 @@
-using System;
-using SquidLabs.Tentacles.Domain.Objects;
 using Xunit;
 
-namespace SquidLabs.Tentacles.Domain.Tests.Objects;
+namespace SquidLabs.Tentacles.Domain.Tests;
 
 public class EntityTests
 {
     [Fact]
-    public void ShouldNotBeEqualWithSameInnerValue()
+    public void Entities_with_the_same_id_are_equal()
     {
-        var t1 = new TestEntity("value");
-        var t2 = new TestEntity("value");
-        Assert.NotEqual(t1, t2);
+        var id = StyleId.New();
+        Assert.Equal(new Style(id, "A"), new Style(id, "B"));
+        Assert.True(new Style(id, "A") == new Style(id, "B"));
+        Assert.Equal(new Style(id, "A").GetHashCode(), new Style(id, "B").GetHashCode());
     }
 
     [Fact]
-    public void ShouldBeNotBeReferenceEqual()
+    public void Entities_with_different_ids_are_not_equal()
     {
-        var id = Guid.NewGuid();
-        var t1 = new TestEntity(id, "value");
-        var t2 = new TestEntity(id, "value");
-        Assert.NotEqual(t1, t2);
+        Assert.NotEqual(new Style(StyleId.New(), "A"), new Style(StyleId.New(), "A"));
     }
 
     [Fact]
-    public void ShouldBeEqualityEqualWhenSameIdAndDifferentValue()
+    public void Transient_entities_are_only_equal_to_themselves()
     {
-        var id = Guid.NewGuid();
-        var t1 = new TestEntity(id, "value");
-        var t2 = new TestEntity(id, "value");
-        Assert.Equivalent(t1, t2);
+        var a = new Colourway();
+        var b = new Colourway();
+        Assert.NotEqual(a, b);
+        Assert.Equal(a, a);
     }
 
     [Fact]
-    public void ShouldFailWhenGuidIdAreDifferent()
+    public void Constructor_rejects_null_id()
     {
-        var testValue1 = Guid.NewGuid();
-        var testValue2 = Guid.NewGuid();
-        IDomainObject<Guid> d1 = new DomainObjectImplementationGuid { Id = testValue1 };
-        IDomainObject<Guid> d2 = new DomainObjectImplementationGuid { Id = testValue2 };
-
-        Assert.NotEqual(testValue1, testValue2);
-        Assert.NotEqual(d1, d2);
+        Assert.Throws<ArgumentNullException>(() => new NullableIdEntity(null!));
     }
 
-    [Fact]
-    public void ShouldBeEqualIntIdWithDefaultNew()
-    {
-        IDomainObject<int> d1 = new DomainObjectImplementationInt();
-        IDomainObject<int> d2 = new DomainObjectImplementationInt();
-        Assert.Equal(d1, d1);
-    }
-
-    [Fact]
-    public void ShouldBeEqualIntIdWhenBothAreInitialized()
-    {
-        var testValue1 = 128;
-        var testValue2 = 128;
-        IDomainObject<int> d1 = new DomainObjectImplementationInt { Id = testValue1 };
-        IDomainObject<int> d2 = new DomainObjectImplementationInt { Id = testValue2 };
-
-        Assert.Equal(testValue1, testValue2);
-        Assert.Equal(d1, d2);
-    }
-
-    [Fact]
-    public void ShouldFailWhenIntIdAreDifferent()
-    {
-        var testValue1 = 128;
-        var testValue2 = 64;
-        IDomainObject<int> d1 = new DomainObjectImplementationInt { Id = testValue1 };
-        IDomainObject<int> d2 = new DomainObjectImplementationInt { Id = testValue2 };
-
-        Assert.NotEqual(testValue1, testValue2);
-        Assert.NotEqual(d1, d2);
-    }
+    private sealed class NullableIdEntity(string id) : SquidLabs.Tentacles.Domain.Objects.Entity<string>(id);
 }

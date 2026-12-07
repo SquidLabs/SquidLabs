@@ -1,15 +1,11 @@
-using SquidLabs.Tentacles.Domain.Events;
-
 namespace SquidLabs.Tentacles.Domain.Objects;
 
 /// <summary>
-///     An interface for SquidLabs.Tentacles.Domain Driven Design Entity
-///     Extend this with another interface or make a base class based on your needs.
+///     A DDD entity: an object defined by its identity rather than its attributes.
 /// </summary>
-public interface IEntity<TId> : IDomainObject<TId> where TId : notnull, IEquatable<TId>
+/// <typeparam name="TId">The identifier type, usually a strongly typed id or a <see cref="Guid" />.</typeparam>
+public interface IEntity<out TId> where TId : notnull, IEquatable<TId>
 {
-    new TId Id { get; set; }
-    void AddDomainEvent(IDomainEvent<TId> domainEvent);
-    void RemoveDomainEvent(IDomainEvent<TId> domainEvent);
-    void ClearDomainEvents();
+    /// <summary>The identity of the entity. It never changes after construction.</summary>
+    TId Id { get; }
 }

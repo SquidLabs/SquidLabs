@@ -1,29 +1,13 @@
-using SquidLabs.Tentacles.Domain.Objects;
-
 namespace SquidLabs.Tentacles.Domain.Events;
 
 /// <summary>
+///     Base record for domain events. The id is a UUIDv7, so events sort by creation time.
 /// </summary>
-public class DomainEvent<TId> : IDomainEvent<TId> where TId : IEquatable<TId>
+public abstract record DomainEvent : IDomainEvent
 {
-    /// <summary>
-    ///     Unqiue identifier of the event
-    /// </summary>
-    public required TId CorrelationId { get; init; }
+    /// <inheritdoc />
+    public Guid EventId { get; init; } = Guid.CreateVersion7();
 
-    /// <summary>
-    ///     identifier for the source domain object
-    /// </summary>
-    public required TId Id { get; set; }
-
-    /// <summary>
-    ///     Equality comparer for the domain event, based on the CorrelationId
-    /// </summary>
-    /// <param name="other"></param>
-    /// <returns></returns>
-    public bool Equals(IDomainObject<TId>? other)
-    {
-        return other is IDomainEvent<TId> domainEvent &&
-               EqualityComparer<TId>.Default.Equals(CorrelationId, domainEvent.CorrelationId);
-    }
+    /// <inheritdoc />
+    public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
 }

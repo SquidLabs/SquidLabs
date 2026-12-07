@@ -1,10 +1,9 @@
-﻿FROM mcr.microsoft.com/dotnet/runtime:7.0 AS base
+﻿FROM mcr.microsoft.com/dotnet/runtime:10.0 AS base
 WORKDIR /app
 
-FROM mcr.microsoft.com/dotnet/sdk:7.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY ["tests/SquidLabs.Tentacles.Domain.Tests/SquidLabs.Tentacles.Domain.Tests.csproj", "SquidLabs.Tentacles.Domain.Tests/"]
-COPY ["src/SquidLabs.Hashing/SquidLabs.Hashing.csproj", "SquidLabs.Hashing/"]
 COPY ["src/SquidLabs.Tentacles/SquidLabs.Tentacles.Domain/SquidLabs.Tentacles.Domain.csproj", "SquidLabs.Tentacles.Domain/"]
 RUN dotnet restore "tests/SquidLabs.Tentacles.Domain.Tests/SquidLabs.Tentacles.Domain.Tests.csproj"
 COPY . .

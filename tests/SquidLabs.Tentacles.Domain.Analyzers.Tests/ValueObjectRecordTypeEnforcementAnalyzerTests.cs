@@ -1,207 +1,50 @@
-using System.Collections.Immutable;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Testing;
 using Microsoft.CodeAnalysis.Testing;
-using Microsoft.CodeAnalysis.Testing.Verifiers;
 using SquidLabs.Domain.Analyzers;
-using SquidLabs.Tentacles.Domain.Objects;
 
 namespace SquidLabs.Tentacles.Domain.Analyzers.Tests;
 
 public class ValueObjectRecordTypeEnforcementAnalyzerTests
 {
-    private static readonly ReferenceAssemblies referenceAssemblies =
-        new(
-            "net8.0",
-            new PackageIdentity(
-                "Microsoft.NETCore.App.Ref",
-                "8.0.0"),
-            Path.Combine("ref", "net8.0"));
-
-    private readonly ImmutableArray<string> assemblyNames =
-        [typeof(IValueObject<>).Assembly.FullName, typeof(ValueObjectRecordTypeEnforcementAnalyzer).Assembly.FullName];
+    private static DiagnosticResult SL001(string name) =>
+        new DiagnosticResult(ValueObjectRecordTypeEnforcementAnalyzer.DiagnosticId,
+                Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+            .WithArguments(name);
 
     [Fact]
-    public async Task Analyzer_Should_Report_Diagnostic_For_Non_Record_Type()
-    {
-        const string testCode = """
-
-                                using SquidLabs.Tentacles.Domain.TestObjects;
-
-                                public class TestClass : IValueObject<int>
-                                {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
-                                }
-                                """;
-
-        var expectedDiagnostic =
-            new DiagnosticResult(ValueObjectRecordTypeEnforcementAnalyzer.DiagnosticId, DiagnosticSeverity.Error)
-                .WithLocation(4, 14)
-                .WithMessage("Type 'TestClass' is implementing 'IValueObject<TKey>' and must be declared as a record");
-
-
-        var analyzerTest = new CSharpAnalyzerTest<ValueObjectRecordTypeEnforcementAnalyzer, XUnitVerifier>
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expectedDiagnostic },
-            TestState =
-            {
-                AdditionalReferences = { MetadataReference.CreateFromFile(typeof(IValueObject<>).Assembly.Location) }
-            },
-            ReferenceAssemblies = referenceAssemblies
-        };
-
-        await analyzerTest.RunAsync();
-    }
+    public Task Class_implementing_IValueObject_is_reported() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public class {|#0:Sku|} : IValueObject { public string Code { get; } = \"\"; }",
+            SL001("Sku").WithLocation(0));
 
     [Fact]
-    public async Task Analyzer_Should_Not_Report_Diagnostic_For_Record_Type()
-    {
-        const string testCode = """
-
-                                using SquidLabs.Tentacles.Domain.TestObjects;
-
-                                public record TestClass : IValueObject<int>
-                                {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
-                                }
-                                """;
-
-        var analyzerTest = new CSharpAnalyzerTest<ValueObjectRecordTypeEnforcementAnalyzer, XUnitVerifier>
-        {
-            TestCode = testCode,
-            TestState =
-            {
-                AdditionalReferences = { MetadataReference.CreateFromFile(typeof(IValueObject<>).Assembly.Location) }
-            },
-            ReferenceAssemblies = referenceAssemblies
-        };
-
-        await analyzerTest.RunAsync();
-    }
+    public Task Struct_implementing_IValueObject_is_reported() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public struct {|#0:Sku|} : IValueObject { public int Code { get; } }",
+            SL001("Sku").WithLocation(0));
 
     [Fact]
-    public async Task Analyzer_Should_Report_Diagnostic_For_Struct_Type()
-    {
-        const string testCode = """
-
-                                using SquidLabs.Tentacles.Domain.TestObjects;
-
-                                public struct TestStruct : IValueObject<int>
-                                {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
-                                }
-                                """;
-
-        var expectedDiagnostic =
-            new DiagnosticResult(ValueObjectRecordTypeEnforcementAnalyzer.DiagnosticId, DiagnosticSeverity.Error)
-                .WithSpan(4, 15, 4, 25)
-                .WithMessage("Type 'TestStruct' is implementing 'IValueObject<TKey>' and must be declared as a record")
-                .WithArguments("TestClass");
-
-        await new CSharpAnalyzerTest<ValueObjectRecordTypeEnforcementAnalyzer, XUnitVerifier>
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expectedDiagnostic },
-            TestState =
-            {
-                AdditionalReferences = { MetadataReference.CreateFromFile(typeof(IValueObject<>).Assembly.Location) }
-            },
-            ReferenceAssemblies = referenceAssemblies
-        }.RunAsync();
-    }
+    public Task Class_implementing_IValueObject_through_another_interface_is_reported() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public interface IMeasurement : IValueObject { }\npublic class {|#0:Inches|} : IMeasurement { }",
+            SL001("Inches").WithLocation(0));
 
     [Fact]
-    public async Task Analyzer_Should_Not_Report_Diagnostic_For_Generic_Record_Type()
-    {
-        const string testCode = """
-
-                                using SquidLabs.Tentacles.Domain.TestObjects;
-
-                                public record TestRecord<T> : IValueObject<int>
-                                {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
-                                }
-                                """;
-
-        await new CSharpAnalyzerTest<ValueObjectRecordTypeEnforcementAnalyzer, XUnitVerifier>
-        {
-            TestCode = testCode,
-            TestState =
-            {
-                AdditionalReferences = { MetadataReference.CreateFromFile(typeof(IValueObject<>).Assembly.Location) }
-            },
-            ReferenceAssemblies = referenceAssemblies
-        }.RunAsync();
-    }
+    public Task Record_class_is_allowed() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public record Sku(string Code) : IValueObject;");
 
     [Fact]
-    public async Task Analyzer_Should_Report_Diagnostic_For_Partial_Class()
-    {
-        const string testCode = """
+    public Task Record_struct_is_allowed() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public readonly record struct Sku(int Code) : IValueObject;");
 
-                                using SquidLabs.Tentacles.Domain.TestObjects;
+    [Fact]
+    public Task Record_deriving_from_ValueObject_is_allowed() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public sealed record Sku(string Code) : ValueObject;");
 
-                                public partial class TestClass : IValueObject<int>
-                                {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
-                                }
-                                """;
-
-        var expectedDiagnostic =
-            new DiagnosticResult(ValueObjectRecordTypeEnforcementAnalyzer.DiagnosticId, DiagnosticSeverity.Error)
-                .WithLocation(4, 22)
-                .WithMessage("Type 'TestClass' is implementing 'IValueObject<TKey>' and must be declared as a record");
-
-        await new CSharpAnalyzerTest<ValueObjectRecordTypeEnforcementAnalyzer, XUnitVerifier>
-        {
-            TestCode = testCode,
-            ExpectedDiagnostics = { expectedDiagnostic },
-            TestState =
-            {
-                AdditionalReferences = { MetadataReference.CreateFromFile(typeof(IValueObject<>).Assembly.Location) }
-            },
-            ReferenceAssemblies = referenceAssemblies
-        }.RunAsync();
-    }
+    [Fact]
+    public Task Unrelated_class_is_ignored() =>
+        AnalyzerTest.RunAsync<ValueObjectRecordTypeEnforcementAnalyzer>(
+            "public class Style { }");
 }
