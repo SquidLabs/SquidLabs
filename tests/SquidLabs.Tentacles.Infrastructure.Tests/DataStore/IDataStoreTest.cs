@@ -29,7 +29,12 @@ public class IDataStoreTest
         var ackbar = new TestDataEntry
             { Id = Guid.NewGuid(), FirstName = "Gial", LastName = "Ackbar", Quote = "It's a trap!" };
         await dataStore.WriteAsync(ackbar.Id, ackbar);
-        ackbar.Quote = "Torpedoes inbound. It's been an honor serving with you all.";
+        // Update with a new instance: mutating the stored one would pass even if UpdateAsync did nothing.
+        ackbar = new TestDataEntry
+        {
+            Id = ackbar.Id, FirstName = ackbar.FirstName, LastName = ackbar.LastName,
+            Quote = "Torpedoes inbound. It's been an honor serving with you all."
+        };
         await dataStore.UpdateAsync(ackbar.Id, ackbar);
         var ackbarCopy = await dataStore.ReadAsync(ackbar.Id);
         Assert.Equal(ackbarCopy!.Id, ackbar.Id);

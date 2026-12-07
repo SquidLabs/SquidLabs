@@ -104,8 +104,10 @@ public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializ
     private static void BumpVersion(EntityEntry<IAggregateRoot> entry)
     {
         var version = entry.Property(nameof(IAggregateRoot.Version));
-        // Only bump once per save, even if SavingChanges runs again on retry.
-        if (version.IsModified) return;
+        // Always derive the new version from the original, never from IsModified or the current value.
+        // That bumps once per save even if SavingChanges runs again on retry, and it still bumps after a
+        // conflict is resolved by refreshing the original values (Version then looks modified, because the
+        // stale current value differs from the new original, but it has not been bumped).
         version.CurrentValue = (int)version.OriginalValue! + 1;
         version.IsModified = true;
     }

@@ -54,10 +54,6 @@ public class LocalFileStore<TFileEntry> : IFileStore<string, TFileEntry> where T
     /// <param name="cancellationToken"></param>
     public async Task DeleteAsync(string path, CancellationToken cancellationToken = default)
     {
-        await new Task(() =>
-        {
-            var file = new FileInfo(path);
-            file.Delete();
-        }, cancellationToken).ConfigureAwait(false);
+        await Task.Run(() => File.Delete(path), cancellationToken).ConfigureAwait(false);
     }
 }

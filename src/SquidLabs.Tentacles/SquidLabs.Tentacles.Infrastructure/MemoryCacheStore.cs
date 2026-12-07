@@ -13,11 +13,11 @@ public class MemoryCacheStore<TIdentifier, TDataEntry> : IDataStore<TIdentifier,
 {
     /// <summary>
     /// </summary>
-    private static IMemoryCache _cache = null!;
+    private readonly IMemoryCache _cache;
 
     /// <summary>
     /// </summary>
-    private static MemoryCacheOptions _options = null!;
+    private readonly MemoryCacheOptions _options;
 
     /// <summary>
     /// </summary>
