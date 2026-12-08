@@ -1,0 +1,168 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
+using SquidLabs.Tentacles.Domain.Objects;
+
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
+
+/// <summary>
+///     On every SaveChanges: bumps the version of each changed aggregate (optimistic concurrency) and writes its
+///     domain events to the outbox, all inside the same transaction as the aggregate's own changes. Events are
+///     cleared from the aggregates only after the save succeeds; if it fails, the outbox rows are discarded and
+///     the events stay on the aggregates.
+/// </summary>
+public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializer) : SaveChangesInterceptor
+{
+    public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
+    {
+        if (eventData.Context is not null) BeforeSave(eventData.Context);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+        InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is not null) BeforeSave(eventData.Context);
+        return ValueTask.FromResult(result);
+    }
+
+    public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
+    {
+        if (eventData.Context is not null) AfterSave(eventData.Context);
+        return result;
+    }
+
+    public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is not null) AfterSave(eventData.Context);
+        return ValueTask.FromResult(result);
+    }
+
+    public override void SaveChangesFailed(DbContextErrorEventData eventData)
+    {
+        if (eventData.Context is not null) OnFailed(eventData.Context);
+    }
+
+    public override Task SaveChangesFailedAsync(DbContextErrorEventData eventData,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is not null) OnFailed(eventData.Context);
+        return Task.CompletedTask;
+    }
+
+    // EF Core reports optimistic-concurrency failures here rather than through SaveChangesFailed.
+    public override InterceptionResult ThrowingConcurrencyException(ConcurrencyExceptionEventData eventData,
+        InterceptionResult result)
+    {
+        if (eventData.Context is not null) OnFailed(eventData.Context);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult> ThrowingConcurrencyExceptionAsync(
+        ConcurrencyExceptionEventData eventData, InterceptionResult result,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is not null) OnFailed(eventData.Context);
+        return ValueTask.FromResult(result);
+    }
+
+    private void BeforeSave(DbContext context)
+    {
+        // Detect changes first so a root that was only mutated in memory shows up as Modified.
+        context.ChangeTracker.DetectChanges();
+
+        foreach (var entry in context.ChangeTracker.Entries<IAggregateRoot>().ToList())
+        {
+            var aggregate = entry.Entity;
+            var changed = entry.State == EntityState.Modified || aggregate.DomainEvents.Count > 0 ||
+                          HasChangedOwnedData(entry);
+
+            if (entry.State is EntityState.Modified or EntityState.Unchanged && changed)
+                BumpVersion(entry);
+
+            if (entry.State == EntityState.Deleted) continue;
+
+            foreach (var domainEvent in aggregate.DomainEvents)
+            {
+                var id = domainEvent.EventId;
+                // SaveChanges may be retried after a failure we didn't see; never add the same event twice.
+                if (context.ChangeTracker.Entries<OutboxMessage>().Any(e => e.Entity.Id == id)) continue;
+
+                context.Set<OutboxMessage>().Add(new OutboxMessage
+                {
+                    Id = id,
+                    Type = serializer.GetName(domainEvent.GetType()),
+                    Payload = serializer.Serialize(domainEvent),
+                    OccurredAt = domainEvent.OccurredAt,
+                    AggregateType = aggregate.GetType().Name,
+                    AggregateId = entry.Property("Id").CurrentValue?.ToString()
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    ///     True when an owned type of the aggregate (for example a jsonb document mapped with <c>ToJson</c>) was
+    ///     added, changed or removed, even though the root row itself is unchanged.
+    /// </summary>
+    private static bool HasChangedOwnedData(EntityEntry entry)
+    {
+        foreach (var navigation in entry.Navigations)
+        {
+            if (navigation.Metadata is not INavigation { ForeignKey.IsOwnership: true, IsOnDependent: false })
+                continue;
+
+            IEnumerable<object> targets = navigation switch
+            {
+                ReferenceEntry { CurrentValue: { } value } => [value],
+                CollectionEntry { CurrentValue: { } values } => values.Cast<object>(),
+                _ => []
+            };
+
+            foreach (var target in targets)
+            {
+                var targetEntry = entry.Context.Entry(target);
+                if (targetEntry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted ||
+                    HasChangedOwnedData(targetEntry))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void BumpVersion(EntityEntry<IAggregateRoot> entry)
+    {
+        var version = entry.Property(nameof(IAggregateRoot.Version));
+        // Only bump once per save, even if SavingChanges runs again on retry.
+        if (version.IsModified) return;
+        version.CurrentValue = (int)version.OriginalValue! + 1;
+        version.IsModified = true;
+    }
+
+    private static void AfterSave(DbContext context)
+    {
+        foreach (var entry in context.ChangeTracker.Entries<IAggregateRoot>())
+            entry.Entity.ClearDomainEvents();
+    }
+
+    private static void OnFailed(DbContext context)
+    {
+        foreach (var entry in context.ChangeTracker.Entries<OutboxMessage>().ToList())
+            if (entry.State == EntityState.Added)
+                entry.State = EntityState.Detached;
+
+        // Put versions back so a retry after reloading or resolving the conflict starts clean.
+        foreach (var entry in context.ChangeTracker.Entries<IAggregateRoot>())
+        {
+            var version = entry.Property(nameof(IAggregateRoot.Version));
+            if (entry.State != EntityState.Added && version.IsModified)
+            {
+                version.CurrentValue = version.OriginalValue;
+                version.IsModified = false;
+            }
+        }
+    }
+}

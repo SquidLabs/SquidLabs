@@ -1,4 +1,4 @@
-﻿FROM mcr.microsoft.com/dotnet/sdk:7.0.100-preview.4-bullseye-slim-amd64 AS build
+﻿FROM mcr.microsoft.com/dotnet/sdk:10.0.100-preview.4-bullseye-slim-amd64 AS build
 WORKDIR /build
 COPY ["tests/SquidLabs.Tentacles.Infrastructure.Dapper.IntegrationTests/SquidLabs.Tentacles.Infrastructure.Dapper.IntegrationTests.csproj", "tests/SquidLabs.Tentacles.Infrastructure.Dapper.IntegrationTests/"]
 COPY ["src/SquidLabs.Tentacles/SquidLabs.Tentacles.Infrastructure.Dapper/SquidLabs.Tentacles.Infrastructure.Dapper.csproj", "src/SquidLabs.Tentacles/SquidLabs.Tentacles.Infrastructure.Dapper/"]

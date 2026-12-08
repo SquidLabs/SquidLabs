@@ -3,30 +3,41 @@ using SquidLabs.Tentacles.Domain.Events;
 namespace SquidLabs.Tentacles.Domain.Objects;
 
 /// <summary>
+///     Base class for aggregate roots. Only aggregate roots raise domain events; child entities change through
+///     methods on their root, which raises the event.
 /// </summary>
-public class AggregateRoot<TId> : IAggregateRoot<TId> where TId : IEquatable<TId>
+public abstract class AggregateRoot<TId> : Entity<TId>, IAggregateRoot where TId : notnull, IEquatable<TId>
 {
-    private readonly List<IDomainEvent<TId>> _domainEvents = new();
+    private readonly List<IDomainEvent> _domainEvents = [];
 
-    public virtual void AddDomainEvent(IDomainEvent<TId> domainEvent)
+    protected AggregateRoot(TId id) : base(id)
     {
-        _domainEvents.Add(domainEvent);
     }
 
-    public void RemoveDomainEvent(IDomainEvent<TId> domainEvent)
+    protected AggregateRoot()
     {
-        _domainEvents.Remove(domainEvent);
     }
 
+    /// <inheritdoc />
+    /// <remarks>Set by infrastructure only. Domain code never changes it.</remarks>
+    public int Version { get; private set; }
+
+    /// <inheritdoc />
+    public IReadOnlyCollection<IDomainEvent> DomainEvents => _domainEvents.AsReadOnly();
+
+    /// <inheritdoc />
     public void ClearDomainEvents()
     {
         _domainEvents.Clear();
     }
 
-    public TId Id { get; set; } = default!;
-
-    public bool Equals(IDomainObject<TId>? other)
+    /// <summary>
+    ///     Records that something happened to this aggregate. The event is written to the outbox in the same
+    ///     transaction as the aggregate's own changes.
+    /// </summary>
+    protected void Raise(IDomainEvent domainEvent)
     {
-        return other is IAggregateRoot<TId> && EqualityComparer<TId>.Default.Equals(Id, other.Id);
+        ArgumentNullException.ThrowIfNull(domainEvent);
+        _domainEvents.Add(domainEvent);
     }
 }
