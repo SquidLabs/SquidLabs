@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using SquidLabs.Tentacles.Domain.Objects;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
@@ -75,7 +76,8 @@ public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializ
         foreach (var entry in context.ChangeTracker.Entries<IAggregateRoot>().ToList())
         {
             var aggregate = entry.Entity;
-            var changed = entry.State == EntityState.Modified || aggregate.DomainEvents.Count > 0;
+            var changed = entry.State == EntityState.Modified || aggregate.DomainEvents.Count > 0 ||
+                          HasChangedOwnedData(entry);
 
             if (entry.State is EntityState.Modified or EntityState.Unchanged && changed)
                 BumpVersion(entry);
@@ -99,6 +101,36 @@ public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializ
                 });
             }
         }
+    }
+
+    /// <summary>
+    ///     True when an owned type of the aggregate (for example a jsonb document mapped with <c>ToJson</c>) was
+    ///     added, changed or removed, even though the root row itself is unchanged.
+    /// </summary>
+    private static bool HasChangedOwnedData(EntityEntry entry)
+    {
+        foreach (var navigation in entry.Navigations)
+        {
+            if (navigation.Metadata is not INavigation { ForeignKey.IsOwnership: true, IsOnDependent: false })
+                continue;
+
+            IEnumerable<object> targets = navigation switch
+            {
+                ReferenceEntry { CurrentValue: { } value } => [value],
+                CollectionEntry { CurrentValue: { } values } => values.Cast<object>(),
+                _ => []
+            };
+
+            foreach (var target in targets)
+            {
+                var targetEntry = entry.Context.Entry(target);
+                if (targetEntry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted ||
+                    HasChangedOwnedData(targetEntry))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static void BumpVersion(EntityEntry<IAggregateRoot> entry)

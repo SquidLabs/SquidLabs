@@ -12,10 +12,10 @@ Requests go through a mediator in the style of MassTransit's request client: `IR
 
 | Package | What it gives you |
 | --- | --- |
-| `SquidLabs.Tentacles.Domain` | `Entity<TId>`, `AggregateRoot<TId>` (domain events + `Version`), `ValueObject` records with no identity, `DomainEvent` (UUIDv7 ids), `[DomainEventName]`, `Result`/`Error`. Ships the analyzers below. |
+| `SquidLabs.Tentacles.Domain` | `Specification<T>` (the specification pattern: expression-tree filters with And/Or/Not, includes, ordering, paging, `IsSatisfiedBy`), `Entity<TId>`, `AggregateRoot<TId>` (domain events + `Version`), `ValueObject` records with no identity, `DomainEvent` (UUIDv7 ids), `[DomainEventName]`, `Result`/`Error`. Ships the analyzers below. |
 | `SquidLabs.Tentacles.Domain.Analyzers` | SL001: value objects must be records. SL002: value object properties must be structs, enums, strings or other value objects. |
-| `SquidLabs.Tentacles.Application` | The mediator: `IRequest`, `IRequestClient<T>` with an in-memory `InjectionRequestClient`, `IRequestHandler<T>`, `IRequestPipeline<T>`, `RequestTimeout`. `ICommand`/`ICommand<T>`/`IQuery<T>` (which are requests), `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. |
-| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()` and `AddOutbox()` for the model. |
+| `SquidLabs.Tentacles.Application` | The mediator: `IRequest`, `IRequestClient<T>` with an in-memory `InjectionRequestClient`, `IRequestHandler<T>`, `IRequestPipeline<T>`, `RequestTimeout`. `ICommand`/`ICommand<T>`/`IQuery<T>` (which are requests), `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `ISearchRepository<TAggregate,TId>` (list, first, count and any by specification), `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. |
+| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base (implements `ISearchRepository`), `query.Apply(specification)` for any `IQueryable` including read models, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()` and `AddOutbox()` for the model. |
 
 ### Wiring it up
 
@@ -40,6 +40,7 @@ modelBuilder.ApplyAggregateConventions(); // Version is a concurrency token, Dom
 
 - **Optimistic concurrency.** Every aggregate has an integer `Version`. The interceptor increments it when the root row changes or the aggregate raised an event, and EF Core rejects a save whose version is stale. `IUnitOfWork.SaveChangesAsync` turns that into `ConcurrencyConflictException`. An aggregate method that changes only child rows should raise an event so the root's version still moves.
 - **Outbox.** Events are written to the outbox in the same SaveChanges as the aggregate and cleared from the aggregate only after the save succeeds. On failure, nothing reaches the outbox and the events stay on the aggregate. Dispatching outbox rows to handlers is up to the host for now.
+- **Specifications and jsonb.** Specifications are expression trees, so EF Core translates them to SQL. With Npgsql, filters, ordering and paging on owned types mapped with `ToJson()` run in Postgres as jsonb operators (`->`, `#>>`, `@>`). For example `Where(s => s.Attributes.Tags.Contains(tag))` becomes `(s.attributes -> 'Tags') @> to_jsonb(@tag)`. A change inside a jsonb document also bumps the aggregate's version.
 - **Event names.** Give events a stable `[DomainEventName("context.event.v1")]` so renaming a class doesn't break stored events. Without it the full type name is used.
 
 ## Other components

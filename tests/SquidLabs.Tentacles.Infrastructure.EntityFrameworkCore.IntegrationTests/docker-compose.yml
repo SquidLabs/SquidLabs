@@ -1,0 +1,8 @@
+# Starts the Postgres these tests expect. Override the connection with TENTACLES_TEST_POSTGRES.
+services:
+  postgres:
+    image: "postgres:17"
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5432:5432'
