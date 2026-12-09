@@ -14,11 +14,8 @@
 
     <ItemGroup>
         <PackageReference Include="Elasticsearch.Net" Version="7.17.5"/>
-        <PackageReference Include="Microsoft.Extensions.Options" Version="8.0.0"/>
-        <PackageReference Include="NEST" Version="7.17.5"/>
-        <PackageReference Update="Nerdbank.GitVersioning">
-            <Version>3.6.133</Version>
-        </PackageReference>
+        <PackageReference Include="Microsoft.Extensions.Options" Version="8.0.2"/>
+        <PackageReference Include="NEST" Version="7.17.5"/>
     </ItemGroup>
 
 </Project>
