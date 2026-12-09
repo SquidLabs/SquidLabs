@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text;
 using SquidLabs.Hashing;
 using SquidLabs.Tentacles.Domain.Objects;
@@ -7,7 +8,9 @@ namespace SquidLabs.Tentacles.Domain.Tests;
 
 public record PhoneNumberValue : ValueObject<Guid>
 {
-    private static readonly byte[] _keyBytes = [0xa3, 0x81, 0x7f, 0x04, 0x8c, 0x6e, 0x8e, 0x8e];
+    // SipHash requires a 128-bit (16 byte) key
+    private static readonly byte[] _keyBytes =
+        [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f];
 
     public readonly CountryCodesEnum CountryCodeEnum;
     public readonly string? Extension;
@@ -33,10 +36,12 @@ public record PhoneNumberValue : ValueObject<Guid>
     public override Guid GetValueHashCode()
     {
         if (_key != default) return _key;
-        var bytes = new byte[16];
-        Buffer.BlockCopy(NormalizedConverter.GetBytes((int)CountryCodeEnum), 0, bytes, 0, 4);
-        Buffer.BlockCopy(NormalizedConverter.GetBytes(NationalNumber), 0, bytes, 4, 4);
-        Buffer.BlockCopy(NormalizedConverter.GetBytes(Extension, Encoding.ASCII), 0, bytes, 12, 4);
+        var bytes = new[]
+        {
+            NormalizedConverter.GetBytes((int)CountryCodeEnum),
+            NormalizedConverter.GetBytes(NationalNumber),
+            NormalizedConverter.GetBytes(Extension, Encoding.ASCII)
+        }.SelectMany(b => b).ToArray();
         return new Guid(SipHash.ComputeHash128(bytes, _keyBytes));
     }
 
