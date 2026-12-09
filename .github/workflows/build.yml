@@ -1,0 +1,116 @@
+name: Build
+
+# Versioning is fully automatic via Nerdbank.GitVersioning (see version.json):
+#   main               -> 1.0.<height>-beta          (prerelease, published)
+#   release/vX.Y       -> X.Y.<height>               (stable, published + git tag)
+#   PRs / other refs   -> 1.0.<height>-beta-g<sha>   (built & tested, not published)
+# Cut a stable release with:  nbgv prepare-release   (then push both branches)
+
+on:
+  push:
+    branches: [main, 'release/v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  CONFIGURATION: Release
+  PACKAGE_SOURCE: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.nbgv.outputs.NuGetPackageVersion }}
+      public-release: ${{ steps.nbgv.outputs.PublicRelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # NBGV needs full history to compute git height
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compute version
+        id: nbgv
+        uses: dotnet/nbgv@v0.4.2
+        with:
+          setAllVars: true
+
+      - run: echo "Building ${{ steps.nbgv.outputs.NuGetPackageVersion }} (public release = ${{ steps.nbgv.outputs.PublicRelease }})"
+
+      - name: Restore
+        run: dotnet restore SquidLabs.sln
+
+      - name: Build
+        run: dotnet build SquidLabs.sln --configuration $CONFIGURATION --no-restore
+
+      - name: Unit tests
+        # Integration test projects need live AWS/Azure/Mongo/Redis/Elastic/SQL and are skipped here.
+        run: |
+          for proj in $(find tests -name '*.Tests.csproj' | sort); do
+            dotnet test "$proj" --configuration $CONFIGURATION --no-build \
+              --logger "trx;LogFilePrefix=$(basename "$proj" .csproj)" \
+              --results-directory ./test-results
+          done
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: ./test-results
+          if-no-files-found: ignore
+
+      - name: Pack
+        run: dotnet pack SquidLabs.sln --configuration $CONFIGURATION --no-build --output ./artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: ./artifacts/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && needs.build.outputs.public-release == 'True'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push release tag
+      packages: write   # push to GitHub Packages
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: ./artifacts
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Push to SquidLabs GitHub Packages
+        run: >
+          dotnet nuget push "./artifacts/*.nupkg"
+          --source "$PACKAGE_SOURCE"
+          --api-key "${{ secrets.GITHUB_TOKEN }}"
+          --skip-duplicate
+
+      - name: Tag stable release
+        if: startsWith(github.ref, 'refs/heads/release/v')
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = `v${{ needs.build.outputs.version }}`;
+            try {
+              await github.rest.git.createRef({ ...context.repo, ref: `refs/tags/${tag}`, sha: context.sha });
+              core.info(`Created tag ${tag}`);
+            } catch (e) {
+              if (e.status === 422) core.info(`Tag ${tag} already exists`); else throw e;
+            }
