@@ -21,7 +21,9 @@ public class ValueObjectRecordStructTests
     [Fact]
     public void ValueObjectRecordStructHashesCorrectly()
     {
-        Assert.Equal(_p1.GetValueHashCode(), new Guid("0000022b-14bd-0000-0000-000000000000"));
+        Assert.NotEqual(Guid.Empty, _p1.Id);
+        Assert.Equal(_p1.GetValueHashCode(), _p1.Id);
+        Assert.Equal(_p1.Id, new PhoneNumberValue(CountryCodesEnum.Us, 5558675309).Id);
     }
 
     [Fact]

@@ -56,17 +56,13 @@ public class IDataStoreTest
         var dataStore = new MemoryCacheStore<Guid, TestDataEntry>(new MemoryCacheOptionsOfTDataEntry<TestDataEntry>());
         var ackbar = new TestDataEntry
             { Id = Guid.NewGuid(), FirstName = "Gial", LastName = "Ackbar", Quote = "It's a trap!" };
-        var cancellationTokenSource = new CancellationTokenSource();
+        using var cancellationTokenSource = new CancellationTokenSource();
 
-        // don't await this call, we are purposefully letting the cancellation occur before the write.
-        await Task.Run(async () =>
-        {
-            await Task.Delay(10);
-            await dataStore.WriteAsync(ackbar.Id, ackbar, cancellationTokenSource.Token);
-        });
+        // cancel before the write is issued: the operation must not run and must surface the cancellation.
+        await cancellationTokenSource.CancelAsync();
 
-        cancellationTokenSource.Cancel();
-        await Task.Delay(20);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            dataStore.WriteAsync(ackbar.Id, ackbar, cancellationTokenSource.Token));
 
         var ackbarCopy = await dataStore.ReadAsync(ackbar.Id);
         Assert.Null(ackbarCopy);

@@ -26,19 +26,13 @@ public class ValueObjectRecordTypeEnforcementAnalyzerTests
     {
         const string testCode = """
 
-                                using SquidLabs.Tentacles.Domain.TestObjects;
+                                using SquidLabs.Tentacles.Domain.Objects;
 
                                 public class TestClass : IValueObject<int>
                                 {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
+                                    public int Id { get; init; }
+                                    public int GetValueHashCode() => Id;
+                                    public bool Equals(IDomainObject<int> other) => other != null && Id == other.Id;
                                 }
                                 """;
 
@@ -67,19 +61,13 @@ public class ValueObjectRecordTypeEnforcementAnalyzerTests
     {
         const string testCode = """
 
-                                using SquidLabs.Tentacles.Domain.TestObjects;
+                                using SquidLabs.Tentacles.Domain.Objects;
 
                                 public record TestClass : IValueObject<int>
                                 {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
+                                    public int Id { get; init; }
+                                    public int GetValueHashCode() => Id;
+                                    public bool Equals(IDomainObject<int> other) => other != null && Id == other.Id;
                                 }
                                 """;
 
@@ -101,27 +89,20 @@ public class ValueObjectRecordTypeEnforcementAnalyzerTests
     {
         const string testCode = """
 
-                                using SquidLabs.Tentacles.Domain.TestObjects;
+                                using SquidLabs.Tentacles.Domain.Objects;
 
                                 public struct TestStruct : IValueObject<int>
                                 {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
+                                    public int Id { get; init; }
+                                    public int GetValueHashCode() => Id;
+                                    public bool Equals(IDomainObject<int> other) => other != null && Id == other.Id;
                                 }
                                 """;
 
         var expectedDiagnostic =
             new DiagnosticResult(ValueObjectRecordTypeEnforcementAnalyzer.DiagnosticId, DiagnosticSeverity.Error)
                 .WithSpan(4, 15, 4, 25)
-                .WithMessage("Type 'TestStruct' is implementing 'IValueObject<TKey>' and must be declared as a record")
-                .WithArguments("TestClass");
+                .WithMessage("Type 'TestStruct' is implementing 'IValueObject<TKey>' and must be declared as a record");
 
         await new CSharpAnalyzerTest<ValueObjectRecordTypeEnforcementAnalyzer, XUnitVerifier>
         {
@@ -140,19 +121,13 @@ public class ValueObjectRecordTypeEnforcementAnalyzerTests
     {
         const string testCode = """
 
-                                using SquidLabs.Tentacles.Domain.TestObjects;
+                                using SquidLabs.Tentacles.Domain.Objects;
 
                                 public record TestRecord<T> : IValueObject<int>
                                 {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
+                                    public int Id { get; init; }
+                                    public int GetValueHashCode() => Id;
+                                    public bool Equals(IDomainObject<int> other) => other != null && Id == other.Id;
                                 }
                                 """;
 
@@ -172,19 +147,13 @@ public class ValueObjectRecordTypeEnforcementAnalyzerTests
     {
         const string testCode = """
 
-                                using SquidLabs.Tentacles.Domain.TestObjects;
+                                using SquidLabs.Tentacles.Domain.Objects;
 
                                 public partial class TestClass : IValueObject<int>
                                 {
-                                    public int Key { get; }
-                                    public int GetKey()
-                                    {
-                                        return Key;
-                                    }
-                                    public bool Equals(IDomainObject<int>? other)
-                                    {
-                                        return this.GetKey() == other?.GetKey();
-                                    }
+                                    public int Id { get; init; }
+                                    public int GetValueHashCode() => Id;
+                                    public bool Equals(IDomainObject<int> other) => other != null && Id == other.Id;
                                 }
                                 """;
 
