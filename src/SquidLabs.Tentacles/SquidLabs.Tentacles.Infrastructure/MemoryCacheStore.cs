@@ -4,27 +4,25 @@ using SquidLabs.Tentacles.Infrastructure.Abstractions;
 namespace SquidLabs.Tentacles.Infrastructure;
 
 /// <summary>
+///     In-memory <see cref="IDataStore{TIdentifier,TDataEntry}" /> backed by <see cref="MemoryCache" />.
+///     Each instance owns its own cache, so register it as a singleton
+///     (see <see cref="MemoryCacheStoreServiceCollectionExtensions.AddMemoryCacheStore{TIdentifier,TDataEntry}" />)
+///     to share data across the application.
 /// </summary>
 /// <typeparam name="TIdentifier"></typeparam>
 /// <typeparam name="TDataEntry"></typeparam>
-public class MemoryCacheStore<TIdentifier, TDataEntry> : IDataStore<TIdentifier, TDataEntry>
+public sealed class MemoryCacheStore<TIdentifier, TDataEntry> : IDataStore<TIdentifier, TDataEntry>, IDisposable
     where TDataEntry : IDataEntry
     where TIdentifier : notnull
 {
-    /// <summary>
-    /// </summary>
-    private static IMemoryCache _cache = null!;
-
-    /// <summary>
-    /// </summary>
-    private static MemoryCacheOptions _options = null!;
+    private readonly MemoryCache _cache;
 
     /// <summary>
     /// </summary>
     /// <param name="options"></param>
     public MemoryCacheStore(MemoryCacheOptionsOfTDataEntry<TDataEntry> options)
     {
-        _options = options;
+        ArgumentNullException.ThrowIfNull(options);
         _cache = new MemoryCache(options);
     }
 
@@ -69,5 +67,11 @@ public class MemoryCacheStore<TIdentifier, TDataEntry> : IDataStore<TIdentifier,
         CancellationToken cancellationToken = default)
     {
         await Task.Run(() => _cache.Remove(id), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _cache.Dispose();
     }
 }
