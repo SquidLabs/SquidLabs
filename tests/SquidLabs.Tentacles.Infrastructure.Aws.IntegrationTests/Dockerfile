@@ -1,4 +1,4 @@
-﻿FROM mcr.microsoft.com/dotnet/sdk:7.0 AS build
+﻿FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /build
 COPY ["tests/SquidLabs.Tentacles.Infrastructure.Aws.IntegrationTests/SquidLabs.Tentacles.Infrastructure.Aws.IntegrationTests.csproj", "tests/SquidLabs.Tentacles.Infrastructure.Aws.IntegrationTests/"]
 COPY ["src/SquidLabs.Tentacles/SquidLabs.Tentacles.Infrastructure.Aws/SquidLabs.Tentacles.Infrastructure.Aws.csproj", "src/SquidLabs.Tentacles/SquidLabs.Tentacles.Infrastructure.Aws/"]

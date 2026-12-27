@@ -1,4 +1,4 @@
-﻿FROM mcr.microsoft.com/dotnet/sdk:7.0 AS build
+﻿FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /build
 COPY ["tests/SquidLabs.Tentacles.Infrastructure.Azure.IntegrationTests/SquidLabs.Tentacles.Infrastructure.Azure.IntegrationTests.csproj", "tests/SquidLabs.Tentacles.Infrastructure.Azure.IntegrationTests/"]
 COPY ["src/SquidLabs.Tentacles/SquidLabs.Tentacles.Infrastructure.Azure/SquidLabs.Tentacles.Infrastructure.Azure.csproj", "src/SquidLabs.Tentacles/SquidLabs.Tentacles.Infrastructure.Azure/"]

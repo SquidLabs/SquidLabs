@@ -1,13 +1,25 @@
+using SquidLabs.Tentacles.Domain.Events;
+
 namespace SquidLabs.Tentacles.Domain.Objects;
 
 /// <summary>
-///     An inteface for DDD Aggregate Root
+///     A DDD aggregate root: the consistency boundary that commands load, change and save as one unit.
 /// </summary>
-/// <typeparam name="TId"></typeparam>
-public interface IAggregateRoot<TId> : IEntity<TId> where TId : IEquatable<TId>
+/// <remarks>
+///     This interface is not generic so infrastructure (for example the EF Core outbox interceptor) can find
+///     every tracked aggregate regardless of its id type.
+/// </remarks>
+public interface IAggregateRoot
 {
     /// <summary>
-    ///     The unique Identifier for the Aggregate
+    ///     Optimistic concurrency version. Infrastructure increments it on every save that changes the aggregate
+    ///     and rejects a save whose version no longer matches the stored one.
     /// </summary>
-    public new TId Id { get; set; }
+    int Version { get; }
+
+    /// <summary>Domain events raised since the aggregate was loaded or last saved.</summary>
+    IReadOnlyCollection<IDomainEvent> DomainEvents { get; }
+
+    /// <summary>Clears the pending domain events. Called by infrastructure after a successful save.</summary>
+    void ClearDomainEvents();
 }

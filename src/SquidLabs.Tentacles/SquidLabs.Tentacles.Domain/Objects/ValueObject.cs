@@ -1,14 +1,7 @@
 namespace SquidLabs.Tentacles.Domain.Objects;
 
 /// <summary>
+///     Base record for value objects. Records give value equality for free; validate in the constructor
+///     (or a static factory) so an invalid value object can never exist.
 /// </summary>
-public abstract record ValueObject<TId> : IValueObject<TId> where TId : IEquatable<TId>
-{
-    public virtual bool Equals(IDomainObject<TId>? other)
-    {
-        return other is IValueObject<TId> && EqualityComparer<TId>.Default.Equals(Id, other.Id);
-    }
-
-    public TId Id { get; init; } = default!;
-    public abstract TId GetValueHashCode();
-}
+public abstract record ValueObject : IValueObject;
