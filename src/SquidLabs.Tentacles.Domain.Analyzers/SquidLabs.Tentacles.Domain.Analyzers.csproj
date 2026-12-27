@@ -20,9 +20,6 @@
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all"/>
-        <PackageReference Update="Nerdbank.GitVersioning">
-            <Version>3.6.133</Version>
-        </PackageReference>
     </ItemGroup>
 
     <ItemGroup>

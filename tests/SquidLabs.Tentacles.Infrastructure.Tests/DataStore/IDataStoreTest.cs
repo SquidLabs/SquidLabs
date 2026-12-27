@@ -58,8 +58,9 @@ public class IDataStoreTest
             { Id = Guid.NewGuid(), FirstName = "Gial", LastName = "Ackbar", Quote = "It's a trap!" };
         using var cancellationTokenSource = new CancellationTokenSource();
 
-        // Cancel before the write starts: the store must give up and not write anything.
+        // cancel before the write is issued: the operation must not run and must surface the cancellation.
         await cancellationTokenSource.CancelAsync();
+
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             dataStore.WriteAsync(ackbar.Id, ackbar, cancellationTokenSource.Token));
 
