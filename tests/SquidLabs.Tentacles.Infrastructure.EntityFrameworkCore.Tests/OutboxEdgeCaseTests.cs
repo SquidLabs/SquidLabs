@@ -19,7 +19,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     private readonly SqliteConnection _articleConnection = new("DataSource=:memory:");
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly DomainEventOutboxInterceptor _interceptor =
-        new(new JsonDomainEventSerializer([typeof(OutboxEdgeCaseTests).Assembly]));
+        new(new JsonEventSerializer([typeof(OutboxEdgeCaseTests).Assembly]));
 
     public OutboxEdgeCaseTests()
     {
@@ -65,7 +65,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     }
 
     private static string RenamedTo(OutboxMessage m) =>
-        ((StyleRenamed)new JsonDomainEventSerializer([typeof(StyleRenamed).Assembly]).Deserialize(m.Type, m.Payload)!).Name;
+        ((StyleRenamed)new JsonEventSerializer([typeof(StyleRenamed).Assembly]).Deserialize(m.Type, m.Payload)!).Name;
 
     [Fact]
     public void The_synchronous_save_writes_events_and_bumps_the_version()
@@ -189,7 +189,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     [Fact]
     public void The_serializer_returns_null_for_an_unknown_event_name()
     {
-        var serializer = new JsonDomainEventSerializer([typeof(StyleRenamed).Assembly]);
+        var serializer = new JsonEventSerializer([typeof(StyleRenamed).Assembly]);
 
         Assert.Null(serializer.Deserialize("nobody.knows.v1", "{}"));
     }
@@ -197,7 +197,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     [Fact]
     public void The_serializer_learns_event_types_from_assemblies_it_was_not_given()
     {
-        var serializer = new JsonDomainEventSerializer([]);
+        var serializer = new JsonEventSerializer([]);
         var e = new StyleRenamed(Guid.CreateVersion7(), "Late");
 
         Assert.Null(serializer.Deserialize("test.style-renamed.v1", "{}"));
@@ -212,7 +212,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     {
         var assembly = EmitEventAssembly(("First", "dup.v1"), ("Second", "dup.v1"));
 
-        var error = Assert.Throws<InvalidOperationException>(() => new JsonDomainEventSerializer([assembly]));
+        var error = Assert.Throws<InvalidOperationException>(() => new JsonEventSerializer([assembly]));
         Assert.Contains("dup.v1", error.Message);
     }
 
@@ -220,7 +220,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     public void Event_types_with_different_names_are_accepted()
     {
         var assembly = EmitEventAssembly(("First", "one.v1"), ("Second", "two.v1"));
-        var serializer = new JsonDomainEventSerializer([assembly]);
+        var serializer = new JsonEventSerializer([assembly]);
 
         Assert.Equal("First", serializer.Deserialize("one.v1", "{}")!.GetType().Name);
         Assert.Equal("Second", serializer.Deserialize("two.v1", "{}")!.GetType().Name);
@@ -260,7 +260,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
     private ArticleDbContext NewArticleContext() =>
         new(new DbContextOptionsBuilder<ArticleDbContext>().UseSqlite(_articleConnection).Options);
 
-    /// <summary>Builds an assembly with event classes that carry the given [DomainEventName] values.</summary>
+    /// <summary>Builds an assembly with event classes that carry the given [EventName] values.</summary>
     private static Assembly EmitEventAssembly(params (string TypeName, string EventName)[] events)
     {
         var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName($"Events{Guid.NewGuid():N}"),
@@ -271,7 +271,7 @@ public sealed class OutboxEdgeCaseTests : IDisposable
             var type = module.DefineType(typeName, TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class,
                 typeof(object), [typeof(IDomainEvent)]);
             type.SetCustomAttribute(new CustomAttributeBuilder(
-                typeof(DomainEventNameAttribute).GetConstructor([typeof(string)])!, [eventName]));
+                typeof(EventNameAttribute).GetConstructor([typeof(string)])!, [eventName]));
             type.DefineDefaultConstructor(MethodAttributes.Public);
             ImplementDefaultGetter<Guid>(type, nameof(IDomainEvent.EventId));
             ImplementDefaultGetter<DateTimeOffset>(type, nameof(IDomainEvent.OccurredAt));

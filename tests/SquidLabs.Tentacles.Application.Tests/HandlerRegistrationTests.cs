@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using SquidLabs.Tentacles.Application.CQRS;
 using SquidLabs.Tentacles.Application.DependencyInjection;
 using SquidLabs.Tentacles.Application.Messaging;
 using Xunit;
@@ -74,8 +75,12 @@ public class HandlerRegistrationTests
         var services = new ServiceCollection().AddHandlersFromAssemblyContaining<HandlerRegistrationTests>();
 
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IEquatable<StyleHandlers>));
-        // Nothing but the three handler interfaces comes out of the scan.
-        Assert.Equal(3, services.Count);
+        // Nothing but handler interfaces comes out of the scan.
+        Type[] handlerInterfaces =
+        [
+            typeof(ICommandHandler<>), typeof(ICommandHandler<,>), typeof(IQueryHandler<,>), typeof(IRequestHandler<>)
+        ];
+        Assert.All(services, d => Assert.Contains(d.ServiceType.GetGenericTypeDefinition(), handlerInterfaces));
     }
 
     [Fact]

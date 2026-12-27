@@ -2,14 +2,15 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SquidLabs.Tentacles.Application.Persistence;
 using SquidLabs.Tentacles.Domain.Objects;
+using SquidLabs.Tentacles.Domain.Specification;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Persistence;
 
 /// <summary>
-///     Base repository. Override <see cref="Query" /> to <c>Include</c> the aggregate's child entities so the
+///     Base repository with specification search. Override <see cref="Query" /> to <c>Include</c> the aggregate's child entities so the
 ///     whole aggregate is always loaded.
 /// </summary>
-public abstract class EfRepository<TContext, TAggregate, TId>(TContext context) : IRepository<TAggregate, TId>
+public abstract class EfRepository<TContext, TAggregate, TId>(TContext context) : ISearchRepository<TAggregate, TId>
     where TContext : DbContext
     where TAggregate : AggregateRoot<TId>
     where TId : notnull, IEquatable<TId>
@@ -51,6 +52,30 @@ public abstract class EfRepository<TContext, TAggregate, TId>(TContext context) 
     }
 
     private sealed record IdHolder(TId Id);
+
+    public virtual async Task<IReadOnlyList<TAggregate>> ListAsync(ISpecification<TAggregate> specification,
+        CancellationToken cancellationToken = default)
+    {
+        return await Query.Apply(specification).ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public virtual Task<TAggregate?> FirstOrDefaultAsync(ISpecification<TAggregate> specification,
+        CancellationToken cancellationToken = default)
+    {
+        return Query.Apply(specification).FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public virtual Task<int> CountAsync(ISpecification<TAggregate> specification,
+        CancellationToken cancellationToken = default)
+    {
+        return Set.Apply(specification, true).CountAsync(cancellationToken);
+    }
+
+    public virtual Task<bool> AnyAsync(ISpecification<TAggregate> specification,
+        CancellationToken cancellationToken = default)
+    {
+        return Set.Apply(specification, true).AnyAsync(cancellationToken);
+    }
 
     public virtual void Add(TAggregate aggregate)
     {

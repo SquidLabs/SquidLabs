@@ -112,7 +112,7 @@ public class DomainEdgeCaseTests
     [InlineData("  ")]
     public void Event_names_must_not_be_blank(string name)
     {
-        Assert.Throws<ArgumentException>(() => new DomainEventNameAttribute(name));
+        Assert.Throws<ArgumentException>(() => new EventNameAttribute(name));
     }
 
     [Fact]

@@ -52,7 +52,7 @@ public sealed class OutboxAndConcurrencyTests : IDisposable
         Assert.Equal(id.ToString(), outbox[1].AggregateId);
         Assert.Null(outbox[1].ProcessedAt);
 
-        var serializer = _fixture.Services.GetRequiredService<IDomainEventSerializer>();
+        var serializer = _fixture.Services.GetRequiredService<IEventSerializer>();
         var renamed = Assert.IsType<StyleRenamed>(serializer.Deserialize(outbox[1].Type, outbox[1].Payload));
         Assert.Equal("Boxy tee", renamed.Name);
         Assert.Equal(outbox[1].Id, renamed.EventId);
@@ -118,7 +118,7 @@ public sealed class OutboxAndConcurrencyTests : IDisposable
         Assert.Single(mine.DomainEvents);
         Assert.Equal(0, mine.Version);
         Assert.Equal(["Theirs"], Outbox().Skip(1).Select(m =>
-            ((StyleRenamed)_fixture.Services.GetRequiredService<IDomainEventSerializer>()
+            ((StyleRenamed)_fixture.Services.GetRequiredService<IEventSerializer>()
                 .Deserialize(m.Type, m.Payload)!).Name));
 
         using var read = _fixture.Services.CreateScope();

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using SquidLabs.Tentacles.Domain.Objects;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
@@ -11,7 +12,8 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 ///     cleared from the aggregates only after the save succeeds; if it fails, the outbox rows are discarded and
 ///     the events stay on the aggregates.
 /// </summary>
-public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializer) : SaveChangesInterceptor
+public sealed class DomainEventOutboxInterceptor(IEventSerializer serializer, OutboxSignal? signal = null)
+    : SaveChangesInterceptor
 {
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
@@ -75,7 +77,8 @@ public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializ
         foreach (var entry in context.ChangeTracker.Entries<IAggregateRoot>().ToList())
         {
             var aggregate = entry.Entity;
-            var changed = entry.State == EntityState.Modified || aggregate.DomainEvents.Count > 0;
+            var changed = entry.State == EntityState.Modified || aggregate.DomainEvents.Count > 0 ||
+                          HasChangedOwnedData(entry);
 
             if (entry.State is EntityState.Modified or EntityState.Unchanged && changed)
                 BumpVersion(entry);
@@ -88,17 +91,40 @@ public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializ
                 // SaveChanges may be retried after a failure we didn't see; never add the same event twice.
                 if (context.ChangeTracker.Entries<OutboxMessage>().Any(e => e.Entity.Id == id)) continue;
 
-                context.Set<OutboxMessage>().Add(new OutboxMessage
-                {
-                    Id = id,
-                    Type = serializer.GetName(domainEvent.GetType()),
-                    Payload = serializer.Serialize(domainEvent),
-                    OccurredAt = domainEvent.OccurredAt,
-                    AggregateType = aggregate.GetType().Name,
-                    AggregateId = entry.Property("Id").CurrentValue?.ToString()
-                });
+                context.Set<OutboxMessage>().Add(OutboxMessage.Create(serializer, id, domainEvent.OccurredAt,
+                    domainEvent, aggregate.GetType().Name, entry.Property("Id").CurrentValue?.ToString()));
             }
         }
+    }
+
+    /// <summary>
+    ///     True when an owned type of the aggregate (for example a jsonb document mapped with <c>ToJson</c>) was
+    ///     added, changed or removed, even though the root row itself is unchanged.
+    /// </summary>
+    private static bool HasChangedOwnedData(EntityEntry entry)
+    {
+        foreach (var navigation in entry.Navigations)
+        {
+            if (navigation.Metadata is not INavigation { ForeignKey.IsOwnership: true, IsOnDependent: false })
+                continue;
+
+            IEnumerable<object> targets = navigation switch
+            {
+                ReferenceEntry { CurrentValue: { } value } => [value],
+                CollectionEntry { CurrentValue: { } values } => values.Cast<object>(),
+                _ => []
+            };
+
+            foreach (var target in targets)
+            {
+                var targetEntry = entry.Context.Entry(target);
+                if (targetEntry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted ||
+                    HasChangedOwnedData(targetEntry))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static void BumpVersion(EntityEntry<IAggregateRoot> entry)
@@ -112,16 +138,21 @@ public sealed class DomainEventOutboxInterceptor(IDomainEventSerializer serializ
         version.IsModified = true;
     }
 
-    private static void AfterSave(DbContext context)
+    private void AfterSave(DbContext context)
     {
+        signal?.Notify();
         foreach (var entry in context.ChangeTracker.Entries<IAggregateRoot>())
             entry.Entity.ClearDomainEvents();
     }
 
     private static void OnFailed(DbContext context)
     {
+        // Discard the outbox rows made from aggregates' domain events: the events stay on the aggregates and are
+        // written again by the next save. Rows added by IEventPublisher are kept, or a retry would lose them.
+        var pendingDomainEvents = context.ChangeTracker.Entries<IAggregateRoot>()
+            .SelectMany(e => e.Entity.DomainEvents).Select(e => e.EventId).ToHashSet();
         foreach (var entry in context.ChangeTracker.Entries<OutboxMessage>().ToList())
-            if (entry.State == EntityState.Added)
+            if (entry.State == EntityState.Added && pendingDomainEvents.Contains(entry.Entity.Id))
                 entry.State = EntityState.Detached;
 
         // Put versions back so a retry after reloading or resolving the conflict starts clean.

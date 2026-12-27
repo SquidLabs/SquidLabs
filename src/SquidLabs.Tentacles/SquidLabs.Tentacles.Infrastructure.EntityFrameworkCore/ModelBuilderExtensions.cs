@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SquidLabs.Tentacles.Domain.Objects;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Inbox;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore;
@@ -28,8 +29,28 @@ public static class ModelBuilderExtensions
     }
 
     /// <summary>
-    ///     Maps <see cref="OutboxMessage" /> to the outbox table. Defaults match the PLM schema
-    ///     (<c>outbox_event</c>, snake_case columns); pass a schema to keep a module's outbox in its own schema.
+    ///     Maps <see cref="InboxRecord" />, which lets the dispatcher skip events a handler has already processed.
+    ///     Add it to every DbContext that event handlers are registered with.
+    /// </summary>
+    public static ModelBuilder AddInbox(this ModelBuilder modelBuilder, string table = "inbox_event",
+        string? schema = null)
+    {
+        modelBuilder.Entity<InboxRecord>(b =>
+        {
+            b.ToTable(table, schema);
+            b.HasKey(r => new { r.EventId, r.Handler });
+            b.Property(r => r.EventId).HasColumnName("event_id");
+            b.Property(r => r.Handler).HasColumnName("handler").HasMaxLength(300);
+            b.Property(r => r.ProcessedAt).HasColumnName("processed_at");
+            b.HasIndex(r => r.ProcessedAt).HasDatabaseName($"ix_{table}_processed_at");
+        });
+
+        return modelBuilder;
+    }
+
+    /// <summary>
+    ///     Maps <see cref="OutboxMessage" /> to the outbox table (snake_case columns). Pass a schema to keep each
+    ///     module's outbox in its own schema.
     /// </summary>
     public static ModelBuilder AddOutbox(this ModelBuilder modelBuilder, string table = "outbox_event",
         string? schema = null)
@@ -47,7 +68,11 @@ public static class ModelBuilderExtensions
             b.Property(m => m.ProcessedAt).HasColumnName("processed_at");
             b.Property(m => m.Attempts).HasColumnName("attempts");
             b.Property(m => m.LastError).HasColumnName("last_error");
-            b.HasIndex(m => new { m.ProcessedAt, m.OccurredAt }).HasDatabaseName($"ix_{table}_pending");
+            b.Property(m => m.FailedAt).HasColumnName("failed_at");
+            b.Property(m => m.NextAttemptAt).HasColumnName("next_attempt_at");
+            b.Property(m => m.LockedBy).HasColumnName("locked_by");
+            b.Property(m => m.LockedUntil).HasColumnName("locked_until");
+            b.HasIndex(m => new { m.ProcessedAt, m.FailedAt, m.OccurredAt }).HasDatabaseName($"ix_{table}_pending");
         });
 
         return modelBuilder;

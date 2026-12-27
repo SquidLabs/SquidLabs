@@ -10,7 +10,7 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Tests;
 
 public sealed record Money(decimal Amount, string Currency) : ValueObject;
 
-[DomainEventName("test.style-renamed.v1")]
+[EventName("test.style-renamed.v1")]
 public sealed record StyleRenamed(Guid StyleId, string Name) : DomainEvent;
 
 public sealed record StyleCreated(Guid StyleId) : DomainEvent;

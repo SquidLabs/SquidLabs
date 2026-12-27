@@ -13,9 +13,8 @@
 
     <ItemGroup>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15"/>
-        <PackageReference Update="Nerdbank.GitVersioning">
-            <Version>3.6.133</Version>
-        </PackageReference>
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.15"/>
     </ItemGroup>
 
     <ItemGroup>
