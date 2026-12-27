@@ -52,4 +52,18 @@ public readonly struct Response<T1, T2> :
     */
 
     public object Message => _response.Message;
+
+    /// <summary>True, with the response, when the handler answered with <typeparamref name="T1" />.</summary>
+    public bool Is(out IResponse<T1>? response)
+    {
+        response = _response1Task.Status == TaskStatus.RanToCompletion ? _response1 : null;
+        return response is not null;
+    }
+
+    /// <summary>True, with the response, when the handler answered with <typeparamref name="T2" />.</summary>
+    public bool Is(out IResponse<T2>? response)
+    {
+        response = _response2Task.Status == TaskStatus.RanToCompletion ? _response2 : null;
+        return response is not null;
+    }
 }

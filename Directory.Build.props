@@ -10,7 +10,7 @@
         <RepositoryType>git</RepositoryType>
         <PublishRepositoryUrl>true</PublishRepositoryUrl>
 
-        <!-- SourceLink (built into the .NET 8 SDK) + embedded PDBs: GitHub Packages can't host .snupkg -->
+        <!-- SourceLink (built into the .NET SDK) + embedded PDBs: GitHub Packages can't host .snupkg -->
         <DebugType>embedded</DebugType>
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
         <Deterministic>true</Deterministic>

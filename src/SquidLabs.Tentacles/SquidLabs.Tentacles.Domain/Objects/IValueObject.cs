@@ -1,13 +1,12 @@
 namespace SquidLabs.Tentacles.Domain.Objects;
 
 /// <summary>
-///     An Empty interface for SquidLabs.Tentacles.Domain Driven Design Value Object, Rosyln Analyzer enforces only record
-///     structs looking for
-///     this Interface.
-///     Extend this with another interface or make a base interface based on your needs.
+///     Marker for DDD value objects: immutable, defined only by their values, and without an identity.
 /// </summary>
-public interface IValueObject<TId> : IDomainObject<TId> where TId : IEquatable<TId>
+/// <remarks>
+///     The SquidLabs.Tentacles.Domain.Analyzers package enforces that implementations are records (SL001) and that
+///     their properties are values themselves (SL002), so structural equality is always correct.
+/// </remarks>
+public interface IValueObject
 {
-    new TId Id { get; init; }
-    TId GetValueHashCode();
 }

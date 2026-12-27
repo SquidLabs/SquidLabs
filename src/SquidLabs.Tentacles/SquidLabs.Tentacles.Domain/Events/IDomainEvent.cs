@@ -1,14 +1,13 @@
-using SquidLabs.Tentacles.Domain.Objects;
-
 namespace SquidLabs.Tentacles.Domain.Events;
 
 /// <summary>
+///     Something that happened in the domain, raised by an aggregate root.
 /// </summary>
-public interface IDomainEvent<TCorrelationId> : IDomainObject<TCorrelationId>
-    where TCorrelationId : IEquatable<TCorrelationId>
+public interface IDomainEvent
 {
-    /// <summary>
-    ///     Unique identifier of the event
-    /// </summary>
-    public TCorrelationId CorrelationId { get; init; }
+    /// <summary>Unique id of this occurrence. Handlers use it as their idempotency key.</summary>
+    Guid EventId { get; }
+
+    /// <summary>When the event happened, in UTC.</summary>
+    DateTimeOffset OccurredAt { get; }
 }

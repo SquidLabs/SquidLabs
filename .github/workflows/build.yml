@@ -26,6 +26,14 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     outputs:
       version: ${{ steps.nbgv.outputs.NuGetPackageVersion }}
       public-release: ${{ steps.nbgv.outputs.PublicRelease }}
@@ -36,7 +44,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
 
       - name: Compute version
         id: nbgv
@@ -60,6 +68,15 @@ jobs:
               --logger "trx;LogFilePrefix=$(basename "$proj" .csproj)" \
               --results-directory ./test-results
           done
+
+      - name: EF Core integration tests (Postgres)
+        env:
+          TENTACLES_TEST_POSTGRES: Host=localhost;Port=5432;Username=postgres;Password=postgres
+        run: |
+          proj=tests/SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests/SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.csproj
+          dotnet test "$proj" --configuration $CONFIGURATION --no-build \
+            --logger "trx;LogFilePrefix=$(basename "$proj" .csproj)" \
+            --results-directory ./test-results
 
       - name: Upload test results
         if: always()
@@ -93,7 +110,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
 
       - name: Push to SquidLabs GitHub Packages
         run: >

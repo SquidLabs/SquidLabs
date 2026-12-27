@@ -1,11 +1,12 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace SquidLabs.Domain.Analyzers;
 
+/// <summary>
+///     SL001: a value object must be a record (class or struct), so it gets structural equality.
+/// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public class ValueObjectRecordTypeEnforcementAnalyzer : DiagnosticAnalyzer
 {
@@ -13,11 +14,12 @@ public class ValueObjectRecordTypeEnforcementAnalyzer : DiagnosticAnalyzer
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
-        "Type must be a record",
-        "Type '{0}' is implementing 'IValueObject<TKey>' and must be declared as a record",
-        "Usage",
+        "Value object must be a record",
+        "Type '{0}' implements 'IValueObject' and must be declared as a record",
+        "Design",
         DiagnosticSeverity.Error,
-        true);
+        true,
+        "Value objects are compared by their values. Records generate that equality, so every value object must be a record class or record struct.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
 
@@ -25,24 +27,21 @@ public class ValueObjectRecordTypeEnforcementAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeNode, SyntaxKind.ClassDeclaration, SyntaxKind.StructDeclaration);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var marker = start.Compilation.GetTypeByMetadataName(ValueObjectSymbols.ValueObjectInterface);
+            if (marker is null) return;
+            start.RegisterSymbolAction(c => Analyze(c, marker), SymbolKind.NamedType);
+        });
     }
 
-    private void AnalyzeNode(SyntaxNodeAnalysisContext context)
+    private static void Analyze(SymbolAnalysisContext context, INamedTypeSymbol marker)
     {
-        var typeDeclaration = (TypeDeclarationSyntax)context.Node;
-        var semanticModel = context.SemanticModel;
+        var type = (INamedTypeSymbol)context.Symbol;
+        if (type.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return;
+        if (type.IsRecord || !ValueObjectSymbols.IsValueObject(type, marker)) return;
 
-        // Cast the returned ISymbol to INamedTypeSymbol
-        if (semanticModel.GetDeclaredSymbol(typeDeclaration) is not INamedTypeSymbol typeSymbol) return;
-
-        // Check if the symbol implements IValueObject<TKey>
-        if (!typeSymbol.Interfaces.Any(i => i is { Name: "IValueObject", TypeArguments.Length: 1 })) return;
-
-        // Check if the symbol is not a record type
-        if (typeSymbol.IsRecord) return;
-
-        var diagnostic = Diagnostic.Create(Rule, typeDeclaration.Identifier.GetLocation(), typeSymbol.Name);
-        context.ReportDiagnostic(diagnostic);
+        foreach (var location in type.Locations)
+            context.ReportDiagnostic(Diagnostic.Create(Rule, location, type.Name));
     }
 }
