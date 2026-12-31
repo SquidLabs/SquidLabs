@@ -19,7 +19,7 @@ public sealed class EventReaderService<TContext>(
     internal static string OptionsName => typeof(TContext).FullName!;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll([SayRunningAsync(stoppingToken), .. readers.Select(r => RunAsync(r.Name, stoppingToken))]);
+        Task.WhenAll([SayRunningAsync(stoppingToken), .. readers.SelectMany(r => Enumerable.Range(0, r.KeysAtOnce).Select(_ => RunAsync(r.Name, stoppingToken)))]);
 
     /// <summary>Lets an application see whether any copy runs a reader's current version.</summary>
     private async Task SayRunningAsync(CancellationToken stoppingToken)

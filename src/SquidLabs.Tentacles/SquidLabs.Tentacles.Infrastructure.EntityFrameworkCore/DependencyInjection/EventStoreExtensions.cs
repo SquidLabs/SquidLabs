@@ -43,10 +43,11 @@ public static class EventStoreExtensions
                      .OfType<EventDeclarations>())
             other.EnsureNoClash(declarations);
         services.AddSingleton(declarations);
+        services.AddKeyedSingleton<EventDeclarations>(typeof(TContext), declarations);
 
         // By context: stores in one host can be on different databases.
         services.AddKeyedSingleton<IEventStoreDatabase, TDatabase>(typeof(TContext));
-        services.TryAddSingleton(sp => new EventStoreInterceptor(Serializer(sp)));
+        services.TryAddSingleton(sp => new EventStoreInterceptor(Serializer(sp), sp));
         services.AddSingleton(sp => new EventStoreStartup<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
             declarations, sp.GetServices<EventReader<TContext>>(),
             sp.GetServices<EventHandlerRegistration>(), Serializer(sp), Database<TContext>(sp),
@@ -54,7 +55,7 @@ public static class EventStoreExtensions
             sp.GetService<IOptionsMonitor<EventReaderOptions>>()?.Get(EventReaderService<TContext>.OptionsName)));
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<EventStoreStartup<TContext>>());
         services.AddKeyedScoped<IEventStore>(serviceKey, (sp, _) =>
-            new EventStore<TContext>(sp.GetRequiredService<TContext>(), Serializer(sp)));
+            new EventStore<TContext>(sp.GetRequiredService<TContext>(), Serializer(sp), declarations));
         return services;
     }
 
@@ -84,7 +85,7 @@ public static class EventStoreExtensions
         configure(builder);
         if (builder.Handlers.Count == 0)
             throw new InvalidOperationException($"Event reader '{name}' has no handlers.");
-        services.AddSingleton(new EventReader<TContext>(name, version, start, builder.Handlers));
+        services.AddSingleton(new EventReader<TContext>(name, version, start, builder.Handlers, builder.KeysAtOnce));
 
         services.AddLogging();
         services.AddOptions();

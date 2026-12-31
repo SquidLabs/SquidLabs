@@ -23,7 +23,13 @@ public static class Worker
 
     public static async Task Main(string[] args)
     {
-        if (args is not ["event-worker", var connection, var number]) return;
+        if (args is ["speed-test", ..])
+        {
+            await SpeedTest.RunAsync(args.Length > 1 ? int.Parse(args[1]) : 5_000_000);
+            return;
+        }
+
+        if (args is not ["event-worker", var connection, var number, var keys]) return;
         var version = int.Parse(number);
 
         var builder = Host.CreateApplicationBuilder();
@@ -40,8 +46,10 @@ public static class Worker
             r.Handle<First>();
             // Version 2 of the first reader also handles notes.
             if (version > 1) r.Handle<FirstNoted>();
+            r.HandleKeysAtOnce(int.Parse(keys));
         }, version);
-        builder.Services.AddEventReader<SalesDbContext>("two", EventReaderStart.Beginning, r => r.Handle<Second>());
+        builder.Services.AddEventReader<SalesDbContext>("two", EventReaderStart.Beginning, r =>
+            r.Handle<Second>().HandleKeysAtOnce(int.Parse(keys)));
         builder.Services.ConfigureEventReaders<SalesDbContext>(o =>
         {
             o.PollInterval = TimeSpan.FromMilliseconds(10);
@@ -52,10 +60,11 @@ public static class Worker
         await builder.Build().RunAsync();
     }
 
-    public static Process Start(string connection, int version = 1)
+    public static Process Start(string connection, int version = 1, int keysAtOnce = 1)
     {
         var start = new ProcessStartInfo("dotnet") { RedirectStandardError = true, RedirectStandardOutput = true };
-        foreach (var argument in new[] { typeof(Worker).Assembly.Location, "event-worker", connection, $"{version}" })
+        foreach (var argument in new[]
+                     { typeof(Worker).Assembly.Location, "event-worker", connection, $"{version}", $"{keysAtOnce}" })
             start.ArgumentList.Add(argument);
         var process = Process.Start(start)!;
         // Nobody reads the output, and a full pipe would stop the process.

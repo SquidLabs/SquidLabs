@@ -107,6 +107,7 @@ public abstract class CreateShop(string schema) : Migration
         migrationBuilder.Sql(EventStoreScripts.CreateReaders(schema));
         migrationBuilder.Sql(EventStoreScripts.CreateFailures(schema));
         migrationBuilder.Sql(EventStoreScripts.CreateVersions(schema));
+        migrationBuilder.Sql(EventStoreScripts.CreatePartitions(schema));
     }
 }
 

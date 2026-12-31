@@ -196,8 +196,9 @@ public sealed class EventVersionTests : EventReaderTestBase
             await db.AdvanceEventStoreAsync();
             return (await db.GetEventReaderStatusAsync()).Single(s => s.Reader == Reader).HighWater == 40;
         }));
-        // Position 0 says that a record waits now, and to ask again. "Nothing to do" would cost a second each time.
-        for (var expected = 0; expected <= 1; expected++)
+        // Position 0 says to ask again: the reader looked for keys, and then a record waits. "Nothing to do" would cost a
+        // second each time.
+        foreach (var expected in (int[])[0, 0, 1])
             Assert.Equal(expected, await InSalesAsync(old, async db =>
             {
                 await using var transaction = await db.Database.BeginTransactionAsync();
@@ -314,7 +315,7 @@ public sealed class EventVersionTests : EventReaderTestBase
 
         var latest = await StartAsync(configure: Limit, version: 2, handleNoted: true);
         latest.Hooks.OnEvent = (_, n) => n == 6 ? throw new InvalidOperationException("6 fails") : Task.CompletedTask;
-        await _f.ExecuteAsync("update sales.event_reader set parked_turn = false");
+        await _f.ExecuteAsync("update sales.event_reader_key set parked_turn = false");
         await SaveMixedAsync(6);
         await ReadUntilAsync(latest, 5);
         await WaitUntilAsync(async () =>

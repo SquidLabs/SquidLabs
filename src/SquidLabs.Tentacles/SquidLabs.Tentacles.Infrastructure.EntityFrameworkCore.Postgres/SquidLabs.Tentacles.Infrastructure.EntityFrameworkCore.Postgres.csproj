@@ -21,6 +21,7 @@
         <EmbeddedResource Include="EventStore\event-readers.sql" LogicalName="event-readers.sql"/>
         <EmbeddedResource Include="EventStore\event-failures.sql" LogicalName="event-failures.sql"/>
         <EmbeddedResource Include="EventStore\event-versions.sql" LogicalName="event-versions.sql"/>
+        <EmbeddedResource Include="EventStore\event-partitions.sql" LogicalName="event-partitions.sql"/>
     </ItemGroup>
 
     <ItemGroup>

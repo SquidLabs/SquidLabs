@@ -210,7 +210,7 @@ public sealed class EventFailureTests : EventReaderTestBase
         for (var n = 1; n <= 4; n++) await SaveAsync(n);
         await ReadAllAsync(copy);
         // Whose turn it is depends on what the reader did last.
-        await _f.ExecuteAsync("update sales.event_reader set parked_turn = false");
+        await _f.ExecuteAsync("update sales.event_reader_key set parked_turn = false");
 
         Fails(copy, 3);
         Assert.True(await ResendAsync(copy, 1));
@@ -387,7 +387,7 @@ public sealed class EventFailureTests : EventReaderTestBase
     // ---- Several copies
 
     /// <summary>
-    ///     event_next passes over the events of a record that is set aside. If that record catches up before the
+    ///     event_take passes over the events of a record that is set aside. If that record catches up before the
     ///     failure of the event after them is recorded, moving the bookmark would lose its next event.
     /// </summary>
     [Fact]
@@ -411,7 +411,7 @@ public sealed class EventFailureTests : EventReaderTestBase
             await db.SaveChangesAsync();
         });
         await SaveAsync(3);
-        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
+        await LookAsync(copy);
 
         // One copy gets event 3, because the record of event 2 is set aside, and fails.
         var stored = await InSalesAsync(copy, async db =>

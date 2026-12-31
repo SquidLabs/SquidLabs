@@ -6,18 +6,21 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 /// <remarks>The column names are fixed, so a naming convention of the application doesn't change them.</remarks>
 public sealed class StoredEvent
 {
-    /// <summary>Where the reader's bookmark was when it got this event.</summary>
+    /// <summary>Where the bookmark of the event's partition key was when it got this event.</summary>
     [Column("from_position")] public long FromPosition { get; init; }
 
     /// <summary>
-    ///     The event's number across the whole store. 0 means that this isn't an event: records were set aside to wait for
-    ///     another version of the reader. Commit that, and ask for the next event again.
+    ///     The event's number across the whole store. 0 means that this isn't an event: the reader wrote something down
+    ///     that other copies wait for. Commit that, and ask for the next event again.
     /// </summary>
     [Column("position")] public long Position { get; init; }
 
     [Column("event_id")] public Guid EventId { get; init; }
     [Column("record_type")] public required string RecordType { get; init; }
     [Column("record_id")] public required string RecordId { get; init; }
+
+    /// <summary>The event's partition key, or empty.</summary>
+    [Column("partition_key")] public string PartitionKey { get; init; } = "";
 
     /// <summary>1, 2, 3 for the events of one record.</summary>
     [Column("order_number")] public int OrderNumber { get; init; }

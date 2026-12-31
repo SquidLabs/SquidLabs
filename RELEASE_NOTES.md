@@ -45,27 +45,38 @@ drop function if exists sales.event_log_number(), sales.event_declare(text[]), s
 
 **Reader versions.** `EventStoreScripts.CreateVersions(schema)` goes in a migration after `CreateFailures`; readers need it. A reader that starts or stops handling an event type needs a higher version, and older copies then get no more events for it. The script replaces `event_register`, `event_next`, `event_done`, `event_failed`, `event_interrupted` and `event_status`, so grant the permissions in the README again if the application logs in as another role than the owner. See [Versions and rolling back](README.md#event-readers).
 
-**Event readers.** `AddEventReader` handles the store's events in order, each in one transaction with its own database work. An application that uses them also adds `EventStoreScripts.CreateReaders(schema)` to a migration. See [Event readers](README.md#event-readers). Together, that script, `CreateFailures` and `CreateVersions` create:
+**Partition keys.** `EventStoreScripts.CreatePartitions(schema)` goes in a migration after `CreateVersions`. Saving events needs it too, not only readers. With `EventDeclarations.PartitionBy`, a reader has a bookmark for each partition key, so a backlog in one key doesn't hold up the others. Without it, events are handled in one queue as before. See [Partition keys](README.md#partition-keys).
+
+- Run the script and deploy the new version together. Older copies can still save events after it, but their readers stop with errors, before any handler runs, until they are replaced.
+- Readers continue where they were, and records that are set aside or paused stay so.
+- The script adds a column and an index to `event_store`. Saves wait while the index is built.
+- `event_next` is now `event_take`, and several functions have other parameters, so grant the permissions in the README again if the application logs in as another role than the owner.
+- `ResumeEventReaderAsync` and `SetAsideCurrentEventAsync` have an optional partition key before the cancellation token. New: `GetEventReaderKeyStatusAsync`, `HandleKeysAtOnce` and `MaxSetAsideInTotal`.
+- `MaxSetAside` now counts for each key. An application that set it above 10,000 also has to raise `MaxSetAsideInTotal`.
+
+**Event readers.** `AddEventReader` handles the store's events in order, each in one transaction with its own database work. An application that uses them also adds `EventStoreScripts.CreateReaders(schema)` to a migration. See [Event readers](README.md#event-readers). Together, that script, `CreateFailures`, `CreateVersions` and `CreatePartitions` create:
 
 | Object | What it is |
 | --- | --- |
-| table `event_reader` | The bookmark of each reader |
+| table `event_reader` | The readers, and how far each has looked for events |
+| table `event_reader_key` | The bookmark of each partition key that a reader has something to do for |
 | table `event_high_water` | One row: the number below which nothing can still appear |
 | table `event_skip` | The gaps that readers passed, for looking into problems |
-| index `event_store_type_position` | On `event_store`, to find a reader's next event |
+| indexes `event_store_type_position`, `event_store_key_type_position` | On `event_store`, to find new keys and a key's next event |
 | function `event_advance()` | Moves the high water mark |
 | function `event_register(text, integer, boolean, text[])` | Adds a reader at startup |
-| function `event_next(text, integer)` | A reader's next event |
+| function `event_take(text, integer)` | A reader's next event |
 | function `event_done(...)` | Marks an event as handled |
 | table `event_parked` | The records that are set aside, for each reader |
 | functions `event_failed(...)`, `event_interrupted(...)` | Record what went wrong with an event |
 | functions `event_resend`, `event_resume`, `event_set_aside` | For an operator |
 | function `event_status()` | How each reader is doing, to alert on |
+| function `event_key_status(text)` | The same for each partition key of a reader that has something to do |
 | table `event_reader_version` | The event types that each version of a reader handles |
 | table `event_copy` | Which copies of the application run which versions |
 | function `event_set_version(text, integer)` | For an operator, to roll a reader back |
 | functions `event_copy_seen`, `event_copy_gone` | A copy says that it runs, and that it stops |
-| functions `event_run_version`, `event_first`, `event_find`, `event_forget_caught_up` | Used by the others |
+| functions `event_run_version`, `event_first`, `event_find`, `event_forget_caught_up`, `event_find_keys`, `event_key_rest`, `event_version_lock` | Used by the others |
 
 **Also changed**
 

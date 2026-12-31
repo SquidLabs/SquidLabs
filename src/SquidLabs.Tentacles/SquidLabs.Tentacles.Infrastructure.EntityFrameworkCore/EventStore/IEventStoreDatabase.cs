@@ -22,7 +22,7 @@ public interface IEventStoreDatabase
 
     /// <summary>
     ///     Adds a reader if it is new. If the version is newer than the running one, it takes over and copies with an
-    ///     older version get no more events. That waits for an event that is being handled. Fails if this version was
+    ///     older version get no more events, of any partition key. That waits for the events that are being handled. Fails if this version was
     ///     registered with other types.
     /// </summary>
     Task RegisterReaderAsync(DbContext context, string reader, int version, EventReaderStart start, string[] types,
@@ -42,9 +42,10 @@ public interface IEventStoreDatabase
     Task FindNewEventsAsync(DbContext context, CancellationToken cancellationToken);
 
     /// <summary>
-    ///     The reader's next event, or null if there is none, another copy is busy with this reader or another version of
-    ///     it runs. An event with <see cref="StoredEvent.Position" /> 0 means: commit, and ask again. Keeps other copies
-    ///     away from this reader until the current transaction ends.
+    ///     The reader's next event, or null if there is none, others are busy with every partition key that has one, or
+    ///     another version of the reader runs. An event with <see cref="StoredEvent.Position" /> 0 means: commit, and ask
+    ///     again. Keeps others away from the event's partition key until the current transaction ends. Keys take turns,
+    ///     and events without a key have the empty one.
     /// </summary>
     Task<StoredEvent?> NextEventAsync(DbContext context, string reader, int version,
         CancellationToken cancellationToken);

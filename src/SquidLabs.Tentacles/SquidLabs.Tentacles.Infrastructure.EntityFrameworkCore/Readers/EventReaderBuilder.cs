@@ -14,6 +14,7 @@ public sealed class EventReaderBuilder
     internal EventReaderBuilder(IServiceCollection services) => _services = services;
 
     internal IReadOnlyList<EventHandlerRegistration> Handlers => _handlers;
+    internal int KeysAtOnce { get; private set; } = 1;
 
     /// <summary>
     ///     Calls <typeparamref name="THandler" /> for each event type it handles. With several handlers for one event,
@@ -29,6 +30,17 @@ public sealed class EventReaderBuilder
 
         _services.TryAddScoped<THandler>();
         _handlers.AddRange(events.Select(e => new EventHandlerRegistration(typeof(THandler), e, null)));
+        return this;
+    }
+
+    /// <summary>
+    ///     How many partition keys one copy of the application handles at the same time, each on a database connection of
+    ///     its own. Default 1. It makes no difference for events without a key.
+    /// </summary>
+    public EventReaderBuilder HandleKeysAtOnce(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        KeysAtOnce = count;
         return this;
     }
 }

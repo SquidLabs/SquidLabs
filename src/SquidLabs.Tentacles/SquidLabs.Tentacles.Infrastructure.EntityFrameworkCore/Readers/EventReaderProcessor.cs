@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -16,9 +17,9 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 ///     <see cref="EventReaderService{TContext}" /> runs it in the background; tests and tools can call it directly.
 /// </summary>
 /// <remarks>
-///     Several copies of an application can run the same reader. Asking for the next event locks the reader,
-///     so one copy handles it while the others get nothing. If that copy dies, the database undoes its transaction and
-///     releases the reader.
+///     Several copies of an application can run the same reader, and one copy can call this several times at once. Asking
+///     for the next event locks its partition key, so nobody else gets an event of that key. If the copy dies, the database
+///     undoes its transaction and releases the key.
 /// </remarks>
 public sealed class EventReaderProcessor<TContext> where TContext : DbContext
 {
@@ -59,18 +60,45 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         if (await TryHandleAsync(reader, known, cancellationToken).ConfigureAwait(false)) return true;
 
         // Nothing among the events that readers may get. See if there are newer ones, and look again.
-        await FindNewEventsAsync(cancellationToken).ConfigureAwait(false);
+        await FindNewEventsAsync(known, cancellationToken).ConfigureAwait(false);
         return await TryHandleAsync(reader, known, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task FindNewEventsAsync(CancellationToken cancellationToken)
+    /// <summary>
+    ///     Looking is cheap next to handling events. Events that were saved at the same moment as others can take two
+    ///     looks, so this is more often than an idle reader looks.
+    /// </summary>
+    private bool LooksAgain(Reader reader)
     {
+        var elapsed = Stopwatch.GetElapsedTime(reader.LookedAt);
+        return elapsed >= _options.PollInterval || elapsed >= LookWhileBusy;
+    }
+
+    private static readonly TimeSpan LookWhileBusy = TimeSpan.FromMilliseconds(250);
+
+    private async Task FindNewEventsAsync(Reader reader, CancellationToken cancellationToken)
+    {
+        reader.LookedAt = Stopwatch.GetTimestamp();
         await using var scope = _scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<TContext>();
         await Database.FindNewEventsAsync(context, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> TryHandleAsync(string name, Reader reader, CancellationToken cancellationToken)
+    {
+        StoredEvent? stored;
+        do stored = await HandleOnceAsync(name, reader, cancellationToken).ConfigureAwait(false);
+        while (stored is { Position: 0 });
+        if (stored is null) return false;
+
+        // A backlog keeps the reader busy, so it wouldn't otherwise look for newly saved events, and those have to take
+        // turns with it.
+        if (stored.WasSetAside || LooksAgain(reader))
+            await FindNewEventsAsync(reader, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task<StoredEvent?> HandleOnceAsync(string name, Reader reader, CancellationToken cancellationToken)
     {
         // This context only reads the event and moves the bookmark. The handlers get one of their own, on the same
         // connection and transaction, because the steps have to run before theirs is created.
@@ -89,14 +117,14 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             stored = await Database.NextEventAsync(store, name, reader.Version, ct).ConfigureAwait(false);
             if (stored is null or { Position: 0 })
             {
-                // Something may have changed: the bookmark can pass events of other types, or records can wait for another version.
+                // With 0, something was written down that others wait for.
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
                 return;
             }
 
             // For an event that crashes the process: this is the last thing that is logged.
-            _logger.LogDebug("Event reader {Reader} starts event {Position} of {RecordType} {RecordId}", name,
-                stored.Position, stored.RecordType, stored.RecordId);
+            _logger.LogDebug("Event reader {Reader} starts event {Position} of {RecordType} {RecordId} in key {PartitionKey}",
+                name, stored.Position, stored.RecordType, stored.RecordId, stored.PartitionKey);
             try
             {
                 await RunWithLimitAsync(name, reader.Handlers[stored.Type], stored, store, transaction, ct)
@@ -112,13 +140,9 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        if (stored is null) return false;
-        if (error is not null)
+        if (stored is not null && error is not null)
             await RecordAsync(name, reader.Version, stored, error, interrupted, cancellationToken).ConfigureAwait(false);
-        // A record that catches up keeps the reader busy, so it wouldn't otherwise look for newly saved events, and
-        // those have to take turns with it.
-        if (stored.WasSetAside) await FindNewEventsAsync(cancellationToken).ConfigureAwait(false);
-        return true;
+        return stored;
     }
 
     private async Task RecordAsync(string name, int version, StoredEvent stored, Exception error, bool interrupted,
@@ -140,8 +164,9 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             _ => LogLevel.Error
         };
         _logger.Log(level, error,
-            "Event reader {Reader} could not handle event {Position} ({EventType}, number {OrderNumber} of {RecordType} {RecordId}): {Result}",
-            name, stored.Position, stored.Type, stored.OrderNumber, stored.RecordType, stored.RecordId, result);
+            "Event reader {Reader} could not handle event {Position} ({EventType}, number {OrderNumber} of {RecordType} {RecordId} in key {PartitionKey}): {Result}",
+            name, stored.Position, stored.Type, stored.OrderNumber, stored.RecordType, stored.RecordId,
+            stored.PartitionKey, result);
     }
 
     private static string Describe(Exception exception)
@@ -218,5 +243,12 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         }
     }
 
-    private sealed record Reader(ILookup<string, EventHandlerRegistration> Handlers, int Version);
+    private sealed class Reader(ILookup<string, EventHandlerRegistration> handlers, int version)
+    {
+        public ILookup<string, EventHandlerRegistration> Handlers => handlers;
+        public int Version => version;
+
+        /// <summary>When this copy last looked for newly saved events. Several keys at once share it, which is fine.</summary>
+        public long LookedAt;
+    }
 }

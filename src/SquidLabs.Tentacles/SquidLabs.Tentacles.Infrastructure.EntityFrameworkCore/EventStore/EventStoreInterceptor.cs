@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.Extensions.DependencyInjection;
 using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
@@ -6,10 +7,21 @@ using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>Writes the domain events of saved aggregates to the event store. The database numbers them.</summary>
-public sealed class EventStoreInterceptor(IEventSerializer serializer) : DomainEventInterceptor<EventStoreEntry>
+public sealed class EventStoreInterceptor(IEventSerializer serializer, IServiceProvider services)
+    : DomainEventInterceptor<EventStoreEntry>
 {
     protected override EventStoreEntry CreateRecord(EntityEntry<IAggregateRoot> aggregate, IDomainEvent domainEvent) =>
-        EventStoreRecord.CreateEntry(serializer, aggregate.Metadata, aggregate.Property("Id").CurrentValue!, domainEvent);
+        EventStoreRecord.CreateEntry(serializer, aggregate.Metadata, aggregate.Property("Id").CurrentValue!, domainEvent,
+            DeclarationsOf(aggregate.Context.GetType())?.PartitionKeyOf(domainEvent) ?? "");
+
+    // By context, because one interceptor serves all stores. The store may be registered on a base class.
+    private EventDeclarations? DeclarationsOf(Type? context)
+    {
+        for (; context is not null; context = context.BaseType)
+            if (services.GetKeyedService<EventDeclarations>(context) is { } declarations)
+                return declarations;
+        return null;
+    }
 
     protected override Guid GetEventId(EventStoreEntry record) => record.EventId;
 

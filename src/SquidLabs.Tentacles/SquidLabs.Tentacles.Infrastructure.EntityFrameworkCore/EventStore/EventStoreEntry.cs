@@ -23,6 +23,12 @@ public sealed class EventStoreEntry
     /// <summary>The record's id as stored in the database, as text.</summary>
     public required string RecordId { get; init; }
 
+    /// <summary>
+    ///     The key that event readers keep their place by, from <see cref="EventDeclarations.PartitionBy" />. Empty if
+    ///     there is none.
+    /// </summary>
+    public string PartitionKey { get; init; } = "";
+
     /// <summary>The event's fixed name, from <c>[EventName]</c>.</summary>
     public required string Type { get; init; }
 
