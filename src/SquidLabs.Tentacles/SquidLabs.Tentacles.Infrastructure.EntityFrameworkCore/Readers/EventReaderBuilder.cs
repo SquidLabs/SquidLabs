@@ -3,7 +3,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 /// <summary>Says what a reader does with the events it reads.</summary>
 public sealed class EventReaderBuilder

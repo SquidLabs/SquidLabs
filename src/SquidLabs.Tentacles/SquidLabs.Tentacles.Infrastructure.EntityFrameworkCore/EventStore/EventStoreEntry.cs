@@ -1,13 +1,13 @@
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>One stored event.</summary>
-public sealed class EventLogEntry
+public sealed class EventStoreEntry
 {
     /// <summary>The event's own id (<c>EventId</c>).</summary>
     public Guid EventId { get; init; }
 
     /// <summary>
-    ///     The event's number across the whole log. The database sets it during the insert and it isn't read back,
+    ///     The event's number across the whole store. The database sets it during the insert and it isn't read back,
     ///     so that an application only needs permission to insert: after a save it is still 0 here.
     /// </summary>
     public long Position { get; private set; }

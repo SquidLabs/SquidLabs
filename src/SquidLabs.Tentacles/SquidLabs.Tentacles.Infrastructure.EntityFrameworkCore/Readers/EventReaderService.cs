@@ -3,9 +3,9 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
-/// <summary>Background service that keeps every reader of <typeparamref name="TContext" />'s event log going.</summary>
+/// <summary>Background service that keeps every reader of <typeparamref name="TContext" />'s event store going.</summary>
 public sealed class EventReaderService<TContext>(
     EventReaderProcessor<TContext> processor,
     IEnumerable<EventReader<TContext>> readers,
@@ -42,8 +42,8 @@ public sealed class EventReaderService<TContext>(
             }
             catch (Exception e)
             {
-                // Never skip: the reader stays at this event until it works.
-                var delay = RetryDelay(errors++);
+                // Not about one event: the processor records those. The database may be down, for example.
+                var delay = ErrorDelay(errors++);
                 logger.LogError(e, "Event reader {Reader} failed and tries again in {Delay}", reader, delay);
                 try
                 {
@@ -56,9 +56,9 @@ public sealed class EventReaderService<TContext>(
             }
     }
 
-    private TimeSpan RetryDelay(int errors)
+    private TimeSpan ErrorDelay(int errors)
     {
         var milliseconds = _options.PollInterval.TotalMilliseconds * Math.Pow(2, Math.Min(errors, 30));
-        return TimeSpan.FromMilliseconds(Math.Min(milliseconds, _options.MaxRetryDelay.TotalMilliseconds));
+        return TimeSpan.FromMilliseconds(Math.Min(milliseconds, _options.MaxErrorDelay.TotalMilliseconds));
     }
 }

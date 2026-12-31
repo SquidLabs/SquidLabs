@@ -1,9 +1,9 @@
--- Event log, version 1. Applications copy this into their migrations, so never change it after a release:
+-- Event store, version 1. Applications copy this into their migrations, so never change it after a release:
 -- add a new script instead.
 
 -- CACHE 1 matters: with a larger cache each connection takes a block of numbers, so a low number can be
 -- saved long after a higher one, and readers would miss it.
-create sequence {schema}.event_log_position as bigint cache 1;
+create sequence {schema}.event_store_position as bigint cache 1;
 
 -- Event types an application has declared at startup.
 create table {schema}.event_type (
@@ -18,7 +18,7 @@ create table {schema}.event_record (
     primary key (record_type, record_id)
 );
 
-create table {schema}.event_log (
+create table {schema}.event_store (
     position     bigint primary key,
     event_id     uuid not null unique,
     record_type  text not null,
@@ -30,13 +30,13 @@ create table {schema}.event_log (
     unique (record_type, record_id, order_number)
 );
 
-create function {schema}.event_log_number() returns trigger
+create function {schema}.event_store_number() returns trigger
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 begin
     if not exists (select 1 from {schema}.event_type t where t.name = new.type) then
-        raise exception 'Event type "%" is not declared in this event log', new.type
-            using hint = 'Declare it where the application calls AddEventLog.';
+        raise exception 'Event type "%" is not declared in this event store', new.type
+            using hint = 'Declare it where the application calls AddEventStore.';
     end if;
 
     -- The order of these three steps matters.
@@ -50,30 +50,30 @@ begin
     returning r.last_order_number into new.order_number;
 
     -- ON CONFLICT DO NOTHING would skip the row but keep the raised counter, and so leave a gap.
-    if exists (select 1 from {schema}.event_log e where e.event_id = new.event_id) then
+    if exists (select 1 from {schema}.event_store e where e.event_id = new.event_id) then
         raise exception 'Event % is already stored', new.event_id using errcode = 'unique_violation';
     end if;
 
     -- 3. The overall number. Taken before step 2, two saves could get their two numbers in opposite order.
-    new.position := nextval({schema_literal} || '.event_log_position');
+    new.position := nextval({schema_literal} || '.event_store_position');
     return new;
 end
-$event_log$;
+$event_store$;
 
-create trigger event_log_number before insert on {schema}.event_log
-    for each row execute function {schema}.event_log_number();
+create trigger event_store_number before insert on {schema}.event_store
+    for each row execute function {schema}.event_store_number();
 
 -- Called at startup with every event type the application saves.
 create function {schema}.event_declare(names text[]) returns void
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 declare
     cache bigint;
 begin
     select s.seqcache into cache from pg_sequence s
-    where s.seqrelid = ({schema_literal} || '.event_log_position')::regclass;
+    where s.seqrelid = ({schema_literal} || '.event_store_position')::regclass;
     if cache is distinct from 1 then
-        raise exception 'Sequence event_log_position must have CACHE 1, but has CACHE %', cache
+        raise exception 'Sequence event_store_position must have CACHE 1, but has CACHE %', cache
             using hint = 'A larger cache loses events. Run ALTER SEQUENCE ... CACHE 1.';
     end if;
 
@@ -84,7 +84,7 @@ begin
     order by n
     on conflict do nothing;
 end
-$event_log$;
+$event_store$;
 
-revoke all on function {schema}.event_log_number() from public;
+revoke all on function {schema}.event_store_number() from public;
 revoke all on function {schema}.event_declare(text[]) from public;

@@ -1,14 +1,21 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using SquidLabs.Tentacles.Domain.Events;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.Events;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
 using Xunit;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 public sealed class EventDeclarationsTests
 {
+    [Fact]
+    public void The_general_package_does_not_depend_on_a_database()
+    {
+        var references = typeof(EventDeclarations).Assembly.GetReferencedAssemblies().Select(a => a.Name!);
+        Assert.DoesNotContain(references, n => n.Contains("Npgsql", StringComparison.OrdinalIgnoreCase));
+    }
+
     private abstract record Base : DomainEvent;
 
     public abstract class PlainEvent : IDomainEvent
@@ -29,7 +36,7 @@ public sealed class EventDeclarationsTests
         Assert.Contains(typeof(MaterialPriceChanged), missing);
         Assert.DoesNotContain(typeof(OrderChanged), missing);
         Assert.DoesNotContain(typeof(Base), missing);
-        // Integration events don't go to the event log.
+        // Integration events don't go to the event store.
         Assert.DoesNotContain(typeof(MaterialPriceChangedV1), missing);
 
         Assert.DoesNotContain(typeof(NeverDeclared),

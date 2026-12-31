@@ -5,19 +5,19 @@ using Microsoft.Extensions.Hosting;
 using Npgsql;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.DependencyInjection;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
 using Xunit;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
-public sealed class EventLogTests : IAsyncLifetime
+public sealed class EventStoreTests : IAsyncLifetime
 {
     private readonly OrderId _id = new(Guid.CreateVersion7());
-    private EventLogFixture _f = null!;
+    private EventStoreFixture _f = null!;
 
-    public async Task InitializeAsync() => _f = await EventLogFixture.CreateAsync();
+    public async Task InitializeAsync() => _f = await EventStoreFixture.CreateAsync();
 
     public async Task DisposeAsync() => await _f.DisposeAsync();
 
@@ -38,10 +38,10 @@ public sealed class EventLogTests : IAsyncLifetime
     {
         await CreateOrderAsync(3);
 
-        var log = await _f.LogAsync();
-        Assert.Equal([1, 2, 3], log.Select(e => e.OrderNumber));
-        Assert.Equal([1, 2, 3], log.Select(e => e.N));
-        Assert.All(log, e => Assert.Equal(("order", _id.Value.ToString(), "sales.order-changed.v1"),
+        var store = await _f.StoredAsync();
+        Assert.Equal([1, 2, 3], store.Select(e => e.OrderNumber));
+        Assert.Equal([1, 2, 3], store.Select(e => e.N));
+        Assert.All(store, e => Assert.Equal(("order", _id.Value.ToString(), "sales.order-changed.v1"),
             (e.RecordType, e.RecordId, e.Type)));
     }
 
@@ -57,9 +57,9 @@ public sealed class EventLogTests : IAsyncLifetime
                 await db.SaveChangesAsync();
             });
 
-        var log = await _f.LogAsync();
-        Assert.Equal(200, log.Count);
-        Assert.All(log, e => Assert.Equal(e.N, e.OrderNumber));
+        var store = await _f.StoredAsync();
+        Assert.Equal(200, store.Count);
+        Assert.All(store, e => Assert.Equal(e.N, e.OrderNumber));
     }
 
     [Fact]
@@ -76,7 +76,7 @@ public sealed class EventLogTests : IAsyncLifetime
         })));
 
         // In overall order, the record's own numbers must be exactly 1 to 600.
-        Assert.Equal(Enumerable.Range(1, 600), (await _f.LogAsync()).Select(e => e.OrderNumber));
+        Assert.Equal(Enumerable.Range(1, 600), (await _f.StoredAsync()).Select(e => e.OrderNumber));
     }
 
     [Fact]
@@ -91,14 +91,14 @@ public sealed class EventLogTests : IAsyncLifetime
             order.Note = "longer than ten";
             await SaveFailsAsync(db);
             // Both events had their numbers when the order's own row failed.
-            Assert.Equal(3L, await _f.ExecuteAsync("select last_value from sales.event_log_position"));
-            Assert.Single(await _f.LogAsync());
+            Assert.Equal(3L, await _f.ExecuteAsync("select last_value from sales.event_store_position"));
+            Assert.Single(await _f.StoredAsync());
 
             order.Note = "short";
             await db.SaveChangesAsync();
         });
 
-        Assert.Equal([(1, 1), (2, 1), (3, 2)], (await _f.LogAsync()).Select(e => (e.OrderNumber, e.N)));
+        Assert.Equal([(1, 1), (2, 1), (3, 2)], (await _f.StoredAsync()).Select(e => (e.OrderNumber, e.N)));
     }
 
     [Fact]
@@ -112,7 +112,7 @@ public sealed class EventLogTests : IAsyncLifetime
             await db.SaveChangesAsync();
             await transaction.RollbackAsync();
         });
-        Assert.Single(await _f.LogAsync());
+        Assert.Single(await _f.StoredAsync());
 
         await _f.InScopeAsync(async (db, events) =>
         {
@@ -120,7 +120,7 @@ public sealed class EventLogTests : IAsyncLifetime
             await db.SaveChangesAsync();
         });
 
-        Assert.Equal([(1, 1), (2, 8)], (await _f.LogAsync()).Select(e => (e.OrderNumber, e.N)));
+        Assert.Equal([(1, 1), (2, 8)], (await _f.StoredAsync()).Select(e => (e.OrderNumber, e.N)));
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public sealed class EventLogTests : IAsyncLifetime
         });
         // Plain SQL on the application's own login. The numbers it sends are ignored.
         await _f.ExecuteAsync($$"""
-            insert into sales.event_log (event_id, record_type, record_id, type, payload, occurred_at, order_number, position)
+            insert into sales.event_store (event_id, record_type, record_id, type, payload, occurred_at, order_number, position)
             values (gen_random_uuid(), 'order', '{{_id.Value}}', 'sales.order-changed.v1', '{"n":3}', now(), 99, 99)
             """, _f.App);
         await _f.InScopeAsync(async (db, _) =>
@@ -143,10 +143,10 @@ public sealed class EventLogTests : IAsyncLifetime
             await db.SaveChangesAsync();
         });
 
-        var log = await _f.LogAsync();
-        Assert.Equal([1, 2, 3, 4], log.Select(e => e.OrderNumber));
-        Assert.Equal([1, 2, 3, 4], log.Select(e => e.N));
-        Assert.Single(log.Select(e => (e.RecordType, e.RecordId)).Distinct());
+        var store = await _f.StoredAsync();
+        Assert.Equal([1, 2, 3, 4], store.Select(e => e.OrderNumber));
+        Assert.Equal([1, 2, 3, 4], store.Select(e => e.N));
+        Assert.Single(store.Select(e => (e.RecordType, e.RecordId)).Distinct());
     }
 
     [Fact]
@@ -163,20 +163,20 @@ public sealed class EventLogTests : IAsyncLifetime
             Assert.Contains("\"sales.order-lost.v1\" is not declared", error.MessageText);
             Assert.False(await db.Set<Order>().AnyAsync(o => o.Id == _id));
         });
-        Assert.Empty(await _f.LogAsync());
+        Assert.Empty(await _f.StoredAsync());
     }
 
     [Fact]
     public async Task The_host_does_not_start_when_the_sequence_has_a_larger_cache()
     {
         Assert.Equal(1L, await _f.ExecuteAsync(
-            "select seqcache from pg_sequence where seqrelid = 'sales.event_log_position'::regclass"));
-        await _f.ExecuteAsync("alter sequence sales.event_log_position cache 10");
+            "select seqcache from pg_sequence where seqrelid = 'sales.event_store_position'::regclass"));
+        await _f.ExecuteAsync("alter sequence sales.event_store_position cache 10");
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventLog(sp));
+        builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventStore(sp));
         var other = new OtherService();
         builder.Services.AddHostedService(_ => other);
-        builder.Services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
+        builder.Services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>());
         using var host = builder.Build();
 
         var error = await Assert.ThrowsAsync<PostgresException>(() => host.StartAsync());
@@ -188,8 +188,8 @@ public sealed class EventLogTests : IAsyncLifetime
     [Fact]
     public async Task Copies_that_start_together_declare_the_same_events_once()
     {
-        await using var f = await EventLogFixture.CreateAsync(declare: false);
-        var startup = f.Services.GetRequiredService<EventLogStartup<SalesDbContext>>();
+        await using var f = await EventStoreFixture.CreateAsync(declare: false);
+        var startup = f.Services.GetRequiredService<EventStoreStartup<SalesDbContext>>();
 
         await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => startup.DeclareAsync())));
 
@@ -203,12 +203,12 @@ public sealed class EventLogTests : IAsyncLifetime
         await using (var scope = _f.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ReturnsDbContext>();
-            scope.ServiceProvider.GetRequiredKeyedService<IEventLog>("returns").Append<Order>(_id, new OrderChanged(5));
+            scope.ServiceProvider.GetRequiredKeyedService<IEventStore>("returns").Append<Order>(_id, new OrderChanged(5));
             await db.SaveChangesAsync();
         }
 
-        Assert.Equal([(1L, 1, 1)], (await _f.LogAsync()).Select(e => (e.Position, e.OrderNumber, e.N)));
-        Assert.Equal([(1L, 1, 5)], (await _f.LogAsync("\"Return's {1} \"\"log\"\"\""))
+        Assert.Equal([(1L, 1, 1)], (await _f.StoredAsync()).Select(e => (e.Position, e.OrderNumber, e.N)));
+        Assert.Equal([(1L, 1, 5)], (await _f.StoredAsync("\"Return's {1} \"\"log\"\"\""))
             .Select(e => (e.Position, e.OrderNumber, e.N)));
     }
 
@@ -220,7 +220,7 @@ public sealed class EventLogTests : IAsyncLifetime
             where c.relnamespace = 'sales'::regnamespace
             """));
         var error = await Assert.ThrowsAsync<PostgresException>(() =>
-            _f.ExecuteAsync("select 1 from sales.event_log", _f.App));
+            _f.ExecuteAsync("select 1 from sales.event_store", _f.App));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, error.SqlState);
     }
 
@@ -271,7 +271,7 @@ public sealed class EventLogTests : IAsyncLifetime
             bad.RaiseEvent(first);
             db.AddRange(good, bad);
             await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
-            Assert.Empty(db.ChangeTracker.Entries<EventLogEntry>());
+            Assert.Empty(db.ChangeTracker.Entries<EventStoreEntry>());
 
             // Give up on both orders and save something else with the same context.
             db.Entry(good).State = EntityState.Detached;
@@ -281,7 +281,7 @@ public sealed class EventLogTests : IAsyncLifetime
             await db.SaveChangesAsync();
         });
 
-        Assert.Equal(other.Id.Value.ToString(), Assert.Single(await _f.LogAsync()).RecordId);
+        Assert.Equal(other.Id.Value.ToString(), Assert.Single(await _f.StoredAsync()).RecordId);
     }
 
     [Fact]
@@ -305,8 +305,8 @@ public sealed class EventLogTests : IAsyncLifetime
     {
         await CreateOrderAsync(1);
         const string again = """
-            insert into sales.event_log (event_id, record_type, record_id, type, payload, occurred_at)
-            select event_id, record_type, record_id, type, payload, occurred_at from sales.event_log
+            insert into sales.event_store (event_id, record_type, record_id, type, payload, occurred_at)
+            select event_id, record_type, record_id, type, payload, occurred_at from sales.event_store
             on conflict do nothing
             """;
 
@@ -337,11 +337,11 @@ public sealed class EventLogTests : IAsyncLifetime
         services.AddDbContext<UnclearDbContext>(o => o.UseNpgsql(_f.App)
             .ReplaceService<IModelCacheKeyFactory, NoModelCache>());
         services.AddSingleton<Type>(_ => extra);
-        services.AddEventLog<UnclearDbContext>(e => e.Add<OrderChanged>());
+        services.AddEventStore<UnclearDbContext>(e => e.Add<OrderChanged>());
         await using var provider = services.BuildServiceProvider();
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            provider.GetRequiredService<EventLogStartup<UnclearDbContext>>().DeclareAsync());
+            provider.GetRequiredService<EventStoreStartup<UnclearDbContext>>().DeclareAsync());
 
         Assert.Contains(message, error.Message);
     }
@@ -358,20 +358,20 @@ public sealed class EventLogTests : IAsyncLifetime
     }
 
     [Fact]
-    public void The_event_log_table_is_left_out_of_generated_migrations()
+    public void The_event_store_table_is_left_out_of_generated_migrations()
     {
         using var scope = _f.Services.CreateScope();
         var script = scope.ServiceProvider.GetRequiredService<SalesDbContext>().Database.GenerateCreateScript();
 
         Assert.Contains("orders", script);
-        Assert.DoesNotContain("event_log", script);
+        Assert.DoesNotContain("event_store", script);
     }
 
     [Fact]
-    public void Registering_the_event_log_leaves_the_outbox_serializer_alone()
+    public void Registering_the_event_store_leaves_the_outbox_serializer_alone()
     {
         var services = new ServiceCollection();
-        services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
+        services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>());
         services.AddTentaclesOutbox(typeof(OrderChanged).Assembly);
         using var provider = services.BuildServiceProvider();
 
@@ -383,20 +383,20 @@ public sealed class EventLogTests : IAsyncLifetime
     public void Two_logs_cannot_share_a_registration()
     {
         var services = new ServiceCollection();
-        services.AddEventLog<SalesDbContext>(_ => { });
+        services.AddEventStore<SalesDbContext>(_ => { });
 
-        Assert.Throws<InvalidOperationException>(() => services.AddEventLog<SalesDbContext>(_ => { }, "again"));
-        Assert.Throws<InvalidOperationException>(() => services.AddEventLog<ReturnsDbContext>(_ => { }));
-        services.AddEventLog<ReturnsDbContext>(_ => { }, "returns");
+        Assert.Throws<InvalidOperationException>(() => services.AddEventStore<SalesDbContext>(_ => { }, "again"));
+        Assert.Throws<InvalidOperationException>(() => services.AddEventStore<ReturnsDbContext>(_ => { }));
+        services.AddEventStore<ReturnsDbContext>(_ => { }, "returns");
     }
 
     [Fact]
     public void Two_logs_cannot_use_one_name_for_different_events()
     {
         var services = new ServiceCollection();
-        services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
+        services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>());
 
-        var error = Assert.Throws<InvalidOperationException>(() => services.AddEventLog<ReturnsDbContext>(
+        var error = Assert.Throws<InvalidOperationException>(() => services.AddEventStore<ReturnsDbContext>(
             e => e.Add(EventDeclarationsTests.ClashWithOrderChanged()), "returns"));
         Assert.Contains("sales.order-changed.v1", error.Message);
     }
@@ -410,7 +410,7 @@ public sealed class EventLogTests : IAsyncLifetime
             modelBuilder.Entity<Parcel>().ToTable("first_parcel");
             modelBuilder.Entity<Payment>();
             modelBuilder.Entity(extra);
-            modelBuilder.AddEventLog();
+            modelBuilder.AddEventStore();
             modelBuilder.ApplyAggregateConventions();
         }
     }

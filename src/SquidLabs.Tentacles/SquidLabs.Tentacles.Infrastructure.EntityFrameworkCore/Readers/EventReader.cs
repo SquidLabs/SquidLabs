@@ -2,9 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
-/// <summary>A registered reader of <typeparamref name="TContext" />'s event log.</summary>
+/// <summary>A registered reader of <typeparamref name="TContext" />'s event store.</summary>
 public sealed class EventReader<TContext> where TContext : DbContext
 {
     internal EventReader(string name, EventReaderStart start, IReadOnlyList<EventHandlerRegistration> handlers)

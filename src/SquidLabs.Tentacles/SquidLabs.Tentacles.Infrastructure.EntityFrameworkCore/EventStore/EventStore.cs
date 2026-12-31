@@ -4,13 +4,13 @@ using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>
-///     <see cref="IEventLog" /> that adds events to <typeparamref name="TContext" />'s event log. They are written by
+///     <see cref="IEventStore" /> that adds events to <typeparamref name="TContext" />'s event store. They are written by
 ///     the next SaveChanges on that context, in the same transaction.
 /// </summary>
-public sealed class EventLog<TContext>(TContext context, IEventSerializer serializer) : IEventLog
+public sealed class EventStore<TContext>(TContext context, IEventSerializer serializer) : IEventStore
     where TContext : DbContext
 {
     public void Append<TAggregate>(object recordId, IDomainEvent domainEvent)
@@ -22,12 +22,12 @@ public sealed class EventLog<TContext>(TContext context, IEventSerializer serial
                             throw new InvalidOperationException(
                                 $"'{typeof(TAggregate).Name}' is not in the model of {typeof(TContext).Name}.");
 
-        var entry = EventLogRecord.CreateEntry(serializer, aggregateType, recordId, domainEvent);
-        foreach (var pending in context.ChangeTracker.Entries<EventLogEntry>())
+        var entry = EventStoreRecord.CreateEntry(serializer, aggregateType, recordId, domainEvent);
+        foreach (var pending in context.ChangeTracker.Entries<EventStoreEntry>())
             if (pending.State == EntityState.Added && pending.Entity.RecordType == entry.RecordType &&
                 pending.Entity.RecordId == entry.RecordId)
-                EventLogInterceptor.EnsureIncreasing(pending.Entity.EventId, domainEvent);
+                EventStoreInterceptor.EnsureIncreasing(pending.Entity.EventId, domainEvent);
 
-        context.Set<EventLogEntry>().Add(entry);
+        context.Set<EventStoreEntry>().Add(entry);
     }
 }

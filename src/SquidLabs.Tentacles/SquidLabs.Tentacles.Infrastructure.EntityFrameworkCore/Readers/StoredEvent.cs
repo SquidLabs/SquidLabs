@@ -1,15 +1,15 @@
 using System.ComponentModel.DataAnnotations.Schema;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
-/// <summary>An event as a reader gets it from the event log.</summary>
+/// <summary>An event as a reader gets it from the event store.</summary>
 /// <remarks>The column names are fixed, so a naming convention of the application doesn't change them.</remarks>
 public sealed class StoredEvent
 {
     /// <summary>Where the reader's bookmark was when it got this event.</summary>
     [Column("from_position")] public long FromPosition { get; init; }
 
-    /// <summary>The event's number across the whole log.</summary>
+    /// <summary>The event's number across the whole store.</summary>
     [Column("position")] public long Position { get; init; }
 
     [Column("event_id")] public Guid EventId { get; init; }
@@ -24,4 +24,13 @@ public sealed class StoredEvent
 
     [Column("payload")] public required string Payload { get; init; }
     [Column("occurred_at")] public DateTimeOffset OccurredAt { get; init; }
+
+    /// <summary>
+    ///     Null for a new event. If the event's record was set aside, how often this event has failed since: 0 if it only
+    ///     waited, or after a resend.
+    /// </summary>
+    [Column("attempts")] public int? Attempts { get; init; }
+
+    /// <summary>Whether the event's record was set aside and is being tried again.</summary>
+    [NotMapped] public bool WasSetAside => Attempts is not null;
 }

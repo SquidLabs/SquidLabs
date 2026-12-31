@@ -6,19 +6,19 @@ using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>
 ///     Works out which record an event belongs to. Raised and appended events both come through here, because they
 ///     share a series of order numbers only if they get exactly the same type and id.
 /// </summary>
-internal static class EventLogRecord
+internal static class EventStoreRecord
 {
-    public static EventLogEntry CreateEntry(IEventSerializer serializer, IReadOnlyEntityType aggregateType, object id,
+    public static EventStoreEntry CreateEntry(IEventSerializer serializer, IReadOnlyEntityType aggregateType, object id,
         IDomainEvent domainEvent)
     {
         var (recordType, recordId) = Identify(aggregateType, id);
-        return new EventLogEntry
+        return new EventStoreEntry
         {
             EventId = domainEvent.EventId,
             RecordType = recordType,
@@ -51,7 +51,7 @@ internal static class EventLogRecord
         foreach (var same in aggregates.Where(t => t.BaseType is null).GroupBy(NameOf).Where(g => g.Count() > 1))
             throw new InvalidOperationException(
                 $"Aggregates {string.Join(" and ", same.Select(t => $"'{t.ClrType.FullName}'"))} are both called " +
-                $"'{same.Key}' in the event log. Give one of them a different [RecordName].");
+                $"'{same.Key}' in the event store. Give one of them a different [RecordName].");
     }
 
     // The root of the hierarchy, so an event appended through a base class joins the same record.
@@ -80,7 +80,7 @@ internal static class EventLogRecord
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             // A byte[], for example, would become "System.Byte[]" for every record.
             _ => throw new NotSupportedException(
-                $"The id of '{aggregateType.ClrType.Name}' is stored as {value.GetType().Name}, which the event log " +
+                $"The id of '{aggregateType.ClrType.Name}' is stored as {value.GetType().Name}, which the event store " +
                 "can't write as text.")
         };
     }
