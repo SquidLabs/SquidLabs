@@ -16,7 +16,7 @@ Requests go through a mediator in the style of MassTransit's request client: `IR
 | `SquidLabs.Tentacles.Domain.Analyzers` | SL001: value objects must be records. SL002: value object properties must be structs, enums, strings or other value objects. |
 | `SquidLabs.Tentacles.Application` | The mediator: `IRequest`, `IRequestClient<T>` with an in-memory `InjectionRequestClient`, `IRequestHandler<T>`, `IRequestPipeline<T>`, `RequestTimeout`. `ICommand`/`ICommand<T>`/`IQuery<T>` (which are requests), `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `ISearchRepository<TAggregate,TId>` (list, first, count and any by specification), `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. Events: `IEventHandler<TEvent>`, `IIntegrationEvent`/`IntegrationEvent` (public events other domains may depend on) and `IEventPublisher`. |
 | `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base (implements `ISearchRepository`), `query.Apply(specification)` for any `IQueryable` including read models, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()`, `AddOutbox()` and `AddInbox()` for the model, and an outbox dispatcher (`AddOutboxDispatcher<TContext>()`) that delivers events to handlers with retries and duplicate protection. |
-| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` | An event log for Postgres: `AddEventLog()` keeps domain events and numbers them per record and across the whole log. Optional, and separate from the outbox. |
+| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` | An event store for Postgres: `AddEventStore()` keeps domain events and numbers them per record and across the whole store. Optional, and separate from the outbox. |
 
 ### Wiring it up
 
@@ -65,16 +65,18 @@ modelBuilder.AddInbox(); // table "inbox_event"
 - **Several instances.** Rows are claimed with a lease (`LockedBy`, `LockedUntil`), so two dispatchers never deliver the same message at once, and a crashed instance's rows are picked up when its lease runs out.
 - **Clean-up.** Processed outbox rows are deleted after `ProcessedRetention` (7 days) and inbox rows after `InboxRetention` (30 days).
 
-### Event log (Postgres)
+### Event store (Postgres)
 
-The outbox delivers events, but a handler can't tell in which order one record's events happened. The event log in `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` keeps every event and gives it two numbers: `order_number` (1, 2, 3 for one record, with none missing) and `position` (across the whole log, where a save that was undone leaves a gap). A database trigger hands them out, so they are right for every writer, plain SQL included.
+The outbox delivers events, but a handler can't tell in which order one record's events happened. The event store in `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` keeps every event and gives it two numbers: `order_number` (1, 2, 3 for one record, with none missing) and `position` (across the whole store, where a save that was undone leaves a gap). A database trigger hands them out, so they are right for every writer, plain SQL included.
+
+Here, an event store keeps every event, in order, but a record's own table stays the source of truth. Using it doesn't mean event sourcing.
 
 It is opt-in, and the outbox works as before. [Event readers](#event-readers) handle the events in order.
 
 ```csharp
-// Services. Declare every event type that is saved to this log.
-services.AddEventLog<SalesDbContext>(SalesEvents.Declare);
-services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(cs).UseEventLog(sp));
+// Services. Declare every event type that is saved to this store.
+services.AddEventStore<SalesDbContext>(SalesEvents.Declare);
+services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(cs).UseEventStore(sp));
 
 public static class SalesEvents
 {
@@ -82,18 +84,18 @@ public static class SalesEvents
 }
 
 // In SalesDbContext.OnModelCreating. The schema is the model's default schema unless you pass one.
-modelBuilder.AddEventLog("sales");
+modelBuilder.AddEventStore("sales");
 modelBuilder.ApplyAggregateConventions();
 
 // In a migration of your own. The table is left out of generated migrations.
 migrationBuilder.EnsureSchema("sales");
-migrationBuilder.Sql(EventLogScripts.Create("sales"));
+migrationBuilder.Sql(EventStoreScripts.Create("sales"));
 ```
 
-Events that an aggregate raises are stored when it is saved. To write one without loading the aggregate, inject `IEventLog`:
+Events that an aggregate raises are stored when it is saved. To write one without loading the aggregate, inject `IEventStore`:
 
 ```csharp
-eventLog.Append<Order>(orderId, new OrderNoteChanged(note));
+eventStore.Append<Order>(orderId, new OrderNoteChanged(note));
 await unitOfWork.SaveChangesAsync(ct);
 ```
 
@@ -110,7 +112,7 @@ await unitOfWork.SaveChangesAsync(ct);
 
   ```sql
   grant usage on schema sales to app;
-  grant insert on sales.event_log to app;
+  grant insert on sales.event_store to app;
   grant execute on function sales.event_declare(text[]) to app;
   ```
 
@@ -118,19 +120,19 @@ await unitOfWork.SaveChangesAsync(ct);
 - **Deletes.** Events raised by an aggregate that is deleted in the same save aren't stored, as with the outbox.
 - **Saves for one record wait for each other** from their first event until they commit. Two saves that write events for the same two records in opposite order can deadlock; Postgres then cancels one, and it has to be tried again.
 - **Leave the sequence at `CACHE 1`.** With a larger cache, a low number can be saved long after a higher one and readers would miss it. Startup fails if it was changed.
-- **Several logs.** Each DbContext can have its own log in its own schema. Pass a `serviceKey` to `AddEventLog` and inject `[FromKeyedServices(key)] IEventLog`.
+- **Several stores.** Each DbContext can have its own store in its own schema. Pass a `serviceKey` to `AddEventStore` and inject `[FromKeyedServices(key)] IEventStore`.
 
 #### Event readers
 
-An event reader handles the log's events one at a time, in order. Its bookmark is saved in the same transaction as the handlers' work, so the database work of each event happens once. Every copy of the application can run the same readers: one copy handles the next event while the others wait, and if it dies, Postgres undoes its work and another copy does it.
+An event reader handles the store's events one at a time, in order. Its bookmark is saved in the same transaction as the handlers' work, so the database work of each event happens once. Every copy of the application can run the same readers: one copy handles the next event while the others wait, and if it dies, Postgres undoes its work and another copy does it.
 
 ```csharp
 services.AddEventReader<SalesDbContext>("order-totals", EventReaderStart.Beginning, r => r
     .Handle<OrderTotals>());          // Any class that implements IEventHandler<T>, for one or more events.
 
-// In a migration, after EventLogScripts.Create.
-migrationBuilder.Sql(EventLogScripts.CreateReaders("sales"));
-migrationBuilder.Sql(EventLogScripts.CreateFailures("sales"));
+// In a migration, after EventStoreScripts.Create.
+migrationBuilder.Sql(EventStoreScripts.CreateReaders("sales"));
+migrationBuilder.Sql(EventStoreScripts.CreateFailures("sales"));
 ```
 
 Handlers inject the same DbContext and can leave saving to the reader.
@@ -139,14 +141,14 @@ If a handler fails, its work is undone and the event's record is **set aside**: 
 
 An event that is cut off by something else, such as a lost connection, a deadlock or a time limit in Postgres, is first tried again a few times. The fifth time, its record is set aside too.
 
-- **The name is the bookmark.** A reader with a new name starts at the beginning of the log, or with `EventReaderStart.Now` at the events saved from then on. "Now" includes the events of a save that is still open.
+- **The name is the bookmark.** A reader with a new name starts at the beginning of the store, or with `EventReaderStart.Now` at the events saved from then on. "Now" includes the events of a save that is still open.
 - **Adding and removing event types.** A reader that starts to handle another event type gets it from its bookmark on; for the older events, use a new reader name. While you roll out such a version, copies of the old one log an error when they reach an event of the new type, and leave it to a new copy. For the same reason a type is never removed by itself. Once no version handles it any more, remove it in a migration, or the reader stops at the next event of that type:
 
   ```sql
   update sales.event_reader set types = array_remove(types, 'sales.order-noted.v1') where name = 'order-totals';
   ```
 
-- **Not through the outbox too.** If a DbContext uses both the outbox and the event log, its domain events go to both. A handler that is registered for the same event in a reader and with `AddEventHandlers` would do its work twice, so the application then refuses to start.
+- **Not through the outbox too.** If a DbContext uses both the outbox and the event store, its domain events go to both. A handler that is registered for the same event in a reader and with `AddEventHandlers` would do its work twice, so the application then refuses to start.
 - **Watch the readers.** Alert when `db.GetEventReaderStatusAsync()` shows records that are stopped, a reader that is paused, or a reader whose bookmark stays below the high water mark. The table `event_parked` has the last error of each record that is set aside.
 - **Repairing.** These are extension methods on the DbContext, for an operator page or a console:
 

@@ -7,29 +7,29 @@ using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
 /// <summary>
-///     Declares the application's event types in <typeparamref name="TContext" />'s event log, checks the log's settings
+///     Declares the application's event types in <typeparamref name="TContext" />'s event store, checks the store's settings
 ///     and registers its readers. Runs before any other hosted service starts, so before the application takes requests;
 ///     if it fails, the application doesn't start. Apply migrations before starting the host.
 /// </summary>
-public sealed class EventLogStartup<TContext>(
+public sealed class EventStoreStartup<TContext>(
     IServiceScopeFactory scopes,
     EventDeclarations declarations,
     IEnumerable<EventReader<TContext>> readers,
     IEnumerable<EventHandlerRegistration> outboxHandlers,
     IEventSerializer serializer,
     EventReaderOptions? readerOptions = null,
-    ILogger<EventLogStartup<TContext>>? logger = null) : IHostedLifecycleService where TContext : DbContext
+    ILogger<EventStoreStartup<TContext>>? logger = null) : IHostedLifecycleService where TContext : DbContext
 {
     /// <summary>Does the work. Tests and tools that don't run a host can call it directly.</summary>
     public async Task DeclareAsync(CancellationToken cancellationToken = default)
     {
         await using var scope = scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<TContext>();
-        var schema = EventLogScripts.SchemaOf(context);
-        EventLogRecord.EnsureDistinctNames(context.Model);
+        var schema = EventStoreScripts.SchemaOf(context);
+        EventStoreRecord.EnsureDistinctNames(context.Model);
 
         var names = declarations.Types.Select(serializer.GetName).ToArray();
         var sql = $"select {schema}.event_declare({{0}})";
@@ -41,7 +41,7 @@ public sealed class EventLogStartup<TContext>(
             var unknown = reader.Handlers.Select(h => h.EventType).FirstOrDefault(t => !declarations.Types.Contains(t));
             if (unknown is not null)
                 throw new InvalidOperationException(
-                    $"Event reader '{reader.Name}' handles '{unknown.FullName}', which isn't declared in the event log " +
+                    $"Event reader '{reader.Name}' handles '{unknown.FullName}', which isn't declared in the event store " +
                     $"of {typeof(TContext).Name}.");
             EnsureHandledOnce(context, reader);
             await context.RegisterEventReaderAsync(reader.Name, reader.Start, reader.TypeNames(serializer),
@@ -67,7 +67,7 @@ public sealed class EventLogStartup<TContext>(
                 $"idle_in_transaction_session_timeout ({idle}).");
     }
 
-    /// <summary>With both the outbox and the log, a domain event goes to both. A handler must only listen to one.</summary>
+    /// <summary>With both the outbox and the store, a domain event goes to both. A handler must only listen to one.</summary>
     private void EnsureHandledOnce(TContext context, EventReader<TContext> reader)
     {
         var interceptors = context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.Interceptors;

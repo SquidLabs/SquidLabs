@@ -6,7 +6,7 @@ using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 using Xunit;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 /// <summary>Writes minus the number, and never fails.</summary>
 public sealed class MinusHandler(SalesDbContext db) : IEventHandler<OrderChanged>
@@ -25,7 +25,7 @@ public sealed class EventFailureTests : EventReaderTestBase
 
     private static void Works(Copy copy) => copy.Hooks.OnEvent = (_, _) => Task.CompletedTask;
 
-    private async Task<string> RecordOfAsync(int n) => (await _f.LogAsync()).First(e => e.N == n).RecordId;
+    private async Task<string> RecordOfAsync(int n) => (await _f.StoredAsync()).First(e => e.N == n).RecordId;
 
     private async Task<bool> ResendAsync(Copy copy, int n, string reader = Reader)
     {
@@ -96,16 +96,16 @@ public sealed class EventFailureTests : EventReaderTestBase
             : Task.CompletedTask;
         var order = new Order(new OrderId(Guid.NewGuid()));
         for (var n = 1; n <= 3; n++) order.RaiseEvent(new OrderChanged(n));
-        await _f.InScopeAsync(async (db, log) =>
+        await _f.InScopeAsync(async (db, store) =>
         {
             db.Add(order);
             await db.SaveChangesAsync();
         });
         Assert.True(await copy.NextAsync());
         Assert.True(await copy.NextAsync());
-        await _f.InScopeAsync(async (db, log) =>
+        await _f.InScopeAsync(async (db, store) =>
         {
-            log.Append<Order>(order.Id, new OrderChanged(4));
+            store.Append<Order>(order.Id, new OrderChanged(4));
             await db.SaveChangesAsync();
         });
 
@@ -237,9 +237,9 @@ public sealed class EventFailureTests : EventReaderTestBase
         await ReadUntilAsync(copy, 1);
 
         await SaveAsync(2);
-        await _f.InScopeAsync(async (db, log) =>
+        await _f.InScopeAsync(async (db, store) =>
         {
-            log.Append<Order>(order.Id, new OrderChanged(3));
+            store.Append<Order>(order.Id, new OrderChanged(3));
             await db.SaveChangesAsync();
         });
         await SaveAsync(4);
@@ -404,13 +404,13 @@ public sealed class EventFailureTests : EventReaderTestBase
             await db.SaveChangesAsync();
         });
         await ReadAllAsync(copy);
-        await _f.InScopeAsync(async (db, log) =>
+        await _f.InScopeAsync(async (db, store) =>
         {
-            log.Append<Order>(order.Id, new OrderChanged(2));
+            store.Append<Order>(order.Id, new OrderChanged(2));
             await db.SaveChangesAsync();
         });
         await SaveAsync(3);
-        await InSalesAsync(copy, db => db.AdvanceEventLogAsync());
+        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
 
         // One copy gets event 3, because the record of event 2 is set aside, and fails.
         var stored = await InSalesAsync(copy, async db =>
@@ -504,7 +504,7 @@ public sealed class EventFailureTests : EventReaderTestBase
                     var count = Random.Shared.Next(1, 4);
                     var numbers = Enumerable.Range(r * 10000 + saved[r].Count, count).ToArray();
                     foreach (var n in numbers)
-                        scope.ServiceProvider.GetRequiredService<IEventLog>().Append<Order>(id, new OrderChanged(n));
+                        scope.ServiceProvider.GetRequiredService<IEventStore>().Append<Order>(id, new OrderChanged(n));
                     await db.SaveChangesAsync();
                     await Task.Delay(Random.Shared.Next(50, 250));
                     // One in ten is rolled back.

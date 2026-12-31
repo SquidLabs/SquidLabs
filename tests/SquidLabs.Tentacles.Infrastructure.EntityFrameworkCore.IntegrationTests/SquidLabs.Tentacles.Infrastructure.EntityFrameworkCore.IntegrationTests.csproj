@@ -6,7 +6,7 @@
         <Nullable>enable</Nullable>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
-        <!-- EventLog/Worker.cs has the entry point: some tests start this program as separate processes. -->
+        <!-- EventStore/Worker.cs has the entry point: some tests start this program as separate processes. -->
         <GenerateProgramFile>false</GenerateProgramFile>
 
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

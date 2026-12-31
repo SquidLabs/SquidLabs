@@ -36,12 +36,12 @@ create index event_parked_next_attempt on {schema}.event_parked (reader, next_at
 -- are set aside.
 create function {schema}.event_first(bookmark {schema}.event_reader, up_to bigint) returns bigint
     language plpgsql stable set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 declare
     first bigint;
 begin
     if bookmark.position < bookmark.now_last then
-        select min(e.position) into first from {schema}.event_log e
+        select min(e.position) into first from {schema}.event_store e
         where e.position = any (bookmark.now_open) and e.position > bookmark.position and e.position <= up_to
           and e.type = any (bookmark.types)
           and not exists (select 1 from {schema}.event_parked p
@@ -54,33 +54,33 @@ begin
         select min(q.position)
         from unnest(bookmark.types) t
         cross join lateral (
-            select e.position from {schema}.event_log e
+            select e.position from {schema}.event_store e
             where e.type = t and e.position > greatest(bookmark.position, bookmark.now_last) and e.position <= up_to
               and not exists (select 1 from {schema}.event_parked p
                               where p.reader = bookmark.name and p.record_type = e.record_type
                                 and p.record_id = e.record_id)
             order by e.position limit 1) q);
 end
-$event_log$;
+$event_store$;
 
 -- Internal. Forgets the records that have no waiting events any more, so are level with the bookmark. event_find does
 -- that too, but if the event it then returns fails, that is undone.
 create function {schema}.event_forget_caught_up(bookmark {schema}.event_reader) returns void
     language sql set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
     delete from {schema}.event_parked p
     where p.reader = bookmark.name
-      and not exists (select 1 from {schema}.event_log e
+      and not exists (select 1 from {schema}.event_store e
                       where e.record_type = p.record_type and e.record_id = p.record_id
                         and e.order_number >= p.from_order and e.position <= bookmark.position
                         and e.type = any (bookmark.types))
-$event_log$;
+$event_store$;
 
 -- Internal. The event a reader should handle now. The caller has locked the reader's row.
 create function {schema}.event_find(reader text, out from_position bigint, out found_position bigint,
                                     out was_parked boolean)
     language plpgsql set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 declare
     mark     bigint;
     bookmark {schema}.event_reader;
@@ -104,7 +104,7 @@ begin
                     exit;
                 end if;
 
-                select e.position into found_position from {schema}.event_log e
+                select e.position into found_position from {schema}.event_store e
                 where e.record_type = parked.record_type and e.record_id = parked.record_id
                   and e.order_number >= parked.from_order and e.position <= bookmark.position
                   and e.type = any (bookmark.types)
@@ -134,7 +134,7 @@ begin
         end if;
     end loop;
 end
-$event_log$;
+$event_store$;
 
 drop function {schema}.event_next(text, text[]);
 
@@ -145,14 +145,14 @@ create function {schema}.event_next(reader text, types text[])
     returns table (from_position bigint, "position" bigint, event_id uuid, record_type text, record_id text,
                    order_number integer, type text, payload text, occurred_at timestamptz, attempts integer)
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 #variable_conflict use_column
 declare
     bookmark  {schema}.event_reader;
     next      record;
     next_type text;
 begin
-    if row_security_active({schema_literal} || '.event_log') then
+    if row_security_active({schema_literal} || '.event_store') then
         raise exception 'Row-level security would hide events from reader "%"', reader;
     end if;
 
@@ -181,7 +181,7 @@ begin
         return;
     end if;
 
-    select e.type into next_type from {schema}.event_log e where e.position = next.found_position;
+    select e.type into next_type from {schema}.event_store e where e.position = next.found_position;
     if not next_type = any (event_next.types) then
         raise exception 'Reader "%" is at event type "%", which this copy of the application does not handle',
             reader, next_type
@@ -194,9 +194,9 @@ begin
                (select p.attempts from {schema}.event_parked p
                 where next.was_parked and p.reader = event_next.reader and p.record_type = e.record_type
                   and p.record_id = e.record_id)
-        from {schema}.event_log e where e.position = next.found_position;
+        from {schema}.event_store e where e.position = next.found_position;
 end
-$event_log$;
+$event_store$;
 
 drop function {schema}.event_done(text, bigint, bigint);
 
@@ -205,7 +205,7 @@ drop function {schema}.event_done(text, bigint, bigint);
 create function {schema}.event_done(reader text, from_position bigint, to_position bigint, record_type text,
                                     record_id text, order_number integer, was_parked boolean) returns void
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 begin
     if was_parked then
         update {schema}.event_parked p
@@ -221,7 +221,7 @@ begin
     end if;
     update {schema}.event_reader r set parked_turn = not was_parked where r.name = reader;
 end
-$event_log$;
+$event_store$;
 
 -- The event failed. Runs after its work was undone. Sets the record aside and moves the bookmark past the event, both
 -- or neither. "waits" are the waits before each retry: after the last one the record is stopped.
@@ -230,12 +230,12 @@ create function {schema}.event_failed(reader text, from_position bigint, to_posi
                                       record_id text, order_number integer, attempts integer, error text,
                                       waits interval[], max_parked integer) returns text
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 declare
     bookmark {schema}.event_reader;
     next     timestamptz;
 begin
-    if row_security_active({schema_literal} || '.event_log') then
+    if row_security_active({schema_literal} || '.event_store') then
         raise exception 'Row-level security would hide events from reader "%"', reader;
     end if;
     select * into bookmark from {schema}.event_reader r where r.name = reader for update;
@@ -279,7 +279,7 @@ begin
     where r.name = reader;
     return case when next is null then 'stopped' else 'parked' end;
 end
-$event_log$;
+$event_store$;
 
 -- The event was cut off, for example by a lost connection or a deadlock. It is tried again after each of
 -- "interrupted_waits". After the last one it counts as failed.
@@ -289,7 +289,7 @@ create function {schema}.event_interrupted(reader text, from_position bigint, to
                                            waits interval[], max_parked integer, interrupted_waits interval[])
     returns text
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 declare
     bookmark {schema}.event_reader;
     times    integer;
@@ -308,31 +308,31 @@ begin
     where r.name = reader;
     return 'retry';
 end
-$event_log$;
+$event_store$;
 
 -- For an operator. Tries a record again from the event that failed. Returns false if it isn't set aside.
 create function {schema}.event_resend(reader text, record_type text, record_id text) returns boolean
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 begin
     update {schema}.event_parked p set attempts = 0, next_attempt = clock_timestamp()
     where p.reader = event_resend.reader and p.record_type = event_resend.record_type
       and p.record_id = event_resend.record_id;
     return found;
 end
-$event_log$;
+$event_store$;
 
 -- For an operator. Starts a paused reader again. Records that were resent go first, because the reader would pause
 -- again if the next new event fails while there are still too many. Returns false if it isn't paused.
 create function {schema}.event_resume(reader text) returns boolean
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 begin
     update {schema}.event_reader r set paused = null, trying = null, tries = 0, next_try = null, parked_first = true
     where r.name = reader and r.paused is not null;
     return found;
 end
-$event_log$;
+$event_store$;
 
 -- For an operator. Stops a record until a resend, for an event that never gets as far as failing because it crashes the
 -- process. Without a record: the new event that the reader is at. With a record: that one, if it is set aside already or
@@ -340,13 +340,13 @@ $event_log$;
 create function {schema}.event_set_aside(reader text, reason text, only_type text, only_id text)
     returns table (record_type text, record_id text, order_number integer, "position" bigint)
     language plpgsql security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
 #variable_conflict use_column
 declare
     bookmark {schema}.event_reader;
-    event    {schema}.event_log;
+    event    {schema}.event_store;
 begin
-    if row_security_active({schema_literal} || '.event_log') then
+    if row_security_active({schema_literal} || '.event_store') then
         raise exception 'Row-level security would hide events from reader "%"', reader;
     end if;
     -- Waits for the copy that is busy with it, if any.
@@ -358,7 +358,7 @@ begin
 
     select e.* into event
     from {schema}.event_parked p
-    join {schema}.event_log e on e.record_type = p.record_type and e.record_id = p.record_id
+    join {schema}.event_store e on e.record_type = p.record_type and e.record_id = p.record_id
     where p.reader = event_set_aside.reader and p.record_type = only_type and p.record_id = only_id
       and e.order_number >= p.from_order and e.type = any (bookmark.types)
     order by e.order_number limit 1;
@@ -367,7 +367,7 @@ begin
         set from_order = event.order_number, next_attempt = null, error = reason
         where p.reader = event_set_aside.reader and p.record_type = only_type and p.record_id = only_id;
     else
-        select e.* into event from {schema}.event_log e
+        select e.* into event from {schema}.event_store e
         where e.position = {schema}.event_first(bookmark, (select w.position from {schema}.event_high_water w))
           and (only_id is null or (e.record_type = only_type and e.record_id = only_id));
         if not found then
@@ -381,14 +381,14 @@ begin
     end if;
     return query select event.record_type, event.record_id, event.order_number, event.position;
 end
-$event_log$;
+$event_store$;
 
 -- One row for each reader, to alert on. "parked" counts all records that are set aside, "stopped" those among them
 -- that wait for a resend.
 create function {schema}.event_status()
     returns table (reader text, "position" bigint, high_water bigint, paused text, parked bigint, stopped bigint)
     language sql stable security definer set search_path = pg_catalog, pg_temp as
-$event_log$
+$event_store$
     select r.name, r.position, w.position, r.paused, count(p.reader),
            count(p.reader) filter (where p.next_attempt is null)
     from {schema}.event_reader r
@@ -396,7 +396,7 @@ $event_log$
     left join {schema}.event_parked p on p.reader = r.name
     group by r.name, w.position
     order by r.name
-$event_log$;
+$event_store$;
 
 revoke all on function {schema}.event_first({schema}.event_reader, bigint) from public;
 revoke all on function {schema}.event_forget_caught_up({schema}.event_reader) from public;

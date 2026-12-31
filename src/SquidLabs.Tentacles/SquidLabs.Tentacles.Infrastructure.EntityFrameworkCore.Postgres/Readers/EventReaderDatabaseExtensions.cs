@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
 // The only text put into the SQL is the schema, a quoted identifier from the model. Values are parameters.
 #pragma warning disable EF1002
@@ -18,7 +18,7 @@ public static class EventReaderDatabaseExtensions
     ///     Moves the high water mark, below which no event can still appear, as far as is safe. Returns where it is.
     ///     Must not run in a transaction that has written anything.
     /// </summary>
-    public static async Task<long> AdvanceEventLogAsync(this DbContext context,
+    public static async Task<long> AdvanceEventStoreAsync(this DbContext context,
         CancellationToken cancellationToken = default) =>
         (await context.Database.SqlQueryRaw<long>($"select {Schema(context)}.event_advance() as \"Value\"")
             .ToListAsync(cancellationToken).ConfigureAwait(false)).Single();
@@ -123,7 +123,7 @@ public static class EventReaderDatabaseExtensions
     private static NpgsqlParameter Text(string? value) =>
         new() { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)value ?? DBNull.Value };
 
-    /// <summary>How each reader of this log is doing, to alert on.</summary>
+    /// <summary>How each reader of this store is doing, to alert on.</summary>
     public static Task<List<EventReaderStatus>> GetEventReaderStatusAsync(this DbContext context,
         CancellationToken cancellationToken = default) =>
         context.Database.SqlQueryRaw<EventReaderStatus>($"select * from {Schema(context)}.event_status()")
@@ -156,5 +156,5 @@ public static class EventReaderDatabaseExtensions
         (await context.Database.SqlQueryRaw<T>(sql, values).ToListAsync(cancellationToken).ConfigureAwait(false))
         .Single();
 
-    private static string Schema(DbContext context) => EventLogScripts.SchemaOf(context);
+    private static string Schema(DbContext context) => EventStoreScripts.SchemaOf(context);
 }

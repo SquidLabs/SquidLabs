@@ -4,25 +4,25 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 /// <summary>
 ///     A fresh database, set up the way a careful application would: one role that isn't a superuser runs the
 ///     migrations and owns the tables, and the application logs in as another role that can only add events.
 /// </summary>
-public sealed class EventLogFixture : IAsyncDisposable
+public sealed class EventStoreFixture : IAsyncDisposable
 {
     private readonly string _admin;
-    private readonly string _name = $"eventlog_{Guid.NewGuid():N}";
+    private readonly string _name = $"eventstore_{Guid.NewGuid():N}";
 
     internal static string Server { get; } = Environment.GetEnvironmentVariable("TENTACLES_TEST_POSTGRES") ??
                                       "Host=localhost;Port=5432;Username=postgres;Password=postgres";
 
     private readonly List<ServiceProvider> _copies = [];
 
-    private EventLogFixture() => _admin = $"{Server};Database={_name}";
+    private EventStoreFixture() => _admin = $"{Server};Database={_name}";
 
     public ServiceProvider Services { get; private set; } = null!;
     public string App { get; private set; } = null!;
@@ -30,9 +30,9 @@ public sealed class EventLogFixture : IAsyncDisposable
     private string OwnerRole => $"{_name}_owner";
     private string AppRole => $"{_name}_app";
 
-    public static async Task<EventLogFixture> CreateAsync(bool declare = true)
+    public static async Task<EventStoreFixture> CreateAsync(bool declare = true)
     {
-        var f = new EventLogFixture();
+        var f = new EventStoreFixture();
         await f.CreateDatabaseAsync();
 
         f.Services = await f.StartCopyAsync(declare: declare);
@@ -51,17 +51,17 @@ public sealed class EventLogFixture : IAsyncDisposable
         configure?.Invoke(services);
         // A second AddDbContext would add its options to those of the first.
         if (services.All(d => d.ServiceType != typeof(SalesDbContext)))
-            services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(App).UseEventLog(sp));
-        services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(App).UseEventLog(sp));
-        services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>().Add<OrderNoted>());
-        services.AddEventLog<ReturnsDbContext>(e => e.Add<OrderChanged>(), "returns");
+            services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(App).UseEventStore(sp));
+        services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(App).UseEventStore(sp));
+        services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>().Add<OrderNoted>());
+        services.AddEventStore<ReturnsDbContext>(e => e.Add<OrderChanged>(), "returns");
         var copy = services.BuildServiceProvider(new ServiceProviderOptions
             { ValidateScopes = true, ValidateOnBuild = true });
         _copies.Add(copy);
         if (!declare) return copy;
 
-        await copy.GetRequiredService<EventLogStartup<SalesDbContext>>().DeclareAsync();
-        await copy.GetRequiredService<EventLogStartup<ReturnsDbContext>>().DeclareAsync();
+        await copy.GetRequiredService<EventStoreStartup<SalesDbContext>>().DeclareAsync();
+        await copy.GetRequiredService<EventStoreStartup<ReturnsDbContext>>().DeclareAsync();
         return copy;
     }
 
@@ -81,7 +81,7 @@ public sealed class EventLogFixture : IAsyncDisposable
             await ExecuteAsync($"""
                 grant usage on schema {schema} to {AppRole};
                 grant select, insert, update on {schema}.orders to {AppRole};
-                grant insert on {schema}.event_log to {AppRole};
+                grant insert on {schema}.event_store to {AppRole};
                 grant execute on function {schema}.event_declare(text[]) to {AppRole};
                 grant execute on function {schema}.event_advance() to {AppRole};
                 grant execute on function {schema}.event_register(text, boolean, text[]) to {AppRole};
@@ -104,29 +104,29 @@ public sealed class EventLogFixture : IAsyncDisposable
             .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)).Options;
 
     /// <summary>Runs <paramref name="work" /> in its own scope, like one request.</summary>
-    public async Task InScopeAsync(Func<SalesDbContext, IEventLog, Task> work)
+    public async Task InScopeAsync(Func<SalesDbContext, IEventStore, Task> work)
     {
         await using var scope = Services.CreateAsyncScope();
         await work(scope.ServiceProvider.GetRequiredService<SalesDbContext>(),
-            scope.ServiceProvider.GetRequiredService<IEventLog>());
+            scope.ServiceProvider.GetRequiredService<IEventStore>());
     }
 
     /// <summary>The stored events in overall order, read as the superuser.</summary>
-    public async Task<List<Stored>> LogAsync(string schema = "sales")
+    public async Task<List<Stored>> StoredAsync(string schema = "sales")
     {
         await using var connection = new NpgsqlConnection(_admin);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             $"""
              select position, record_type, record_id, order_number, type, (payload::jsonb ->> 'n')::int
-             from {schema}.event_log order by position
+             from {schema}.event_store order by position
              """, connection);
         await using var reader = await command.ExecuteReaderAsync();
-        var log = new List<Stored>();
+        var store = new List<Stored>();
         while (await reader.ReadAsync())
-            log.Add(new Stored(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3),
+            store.Add(new Stored(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3),
                 reader.GetString(4), reader.GetInt32(5)));
-        return log;
+        return store;
     }
 
     public async Task<object?> ExecuteAsync(string sql, string? connectionString = null)

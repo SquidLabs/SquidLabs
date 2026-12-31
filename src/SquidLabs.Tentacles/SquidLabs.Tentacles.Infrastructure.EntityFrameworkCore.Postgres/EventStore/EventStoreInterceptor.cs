@@ -3,25 +3,25 @@ using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
-/// <summary>Writes the domain events of saved aggregates to the event log. The database numbers them.</summary>
-public sealed class EventLogInterceptor(IEventSerializer serializer) : DomainEventInterceptor<EventLogEntry>
+/// <summary>Writes the domain events of saved aggregates to the event store. The database numbers them.</summary>
+public sealed class EventStoreInterceptor(IEventSerializer serializer) : DomainEventInterceptor<EventStoreEntry>
 {
-    protected override EventLogEntry CreateRecord(EntityEntry<IAggregateRoot> aggregate, IDomainEvent domainEvent) =>
-        EventLogRecord.CreateEntry(serializer, aggregate.Metadata, aggregate.Property("Id").CurrentValue!, domainEvent);
+    protected override EventStoreEntry CreateRecord(EntityEntry<IAggregateRoot> aggregate, IDomainEvent domainEvent) =>
+        EventStoreRecord.CreateEntry(serializer, aggregate.Metadata, aggregate.Property("Id").CurrentValue!, domainEvent);
 
-    protected override Guid GetEventId(EventLogEntry record) => record.EventId;
+    protected override Guid GetEventId(EventStoreEntry record) => record.EventId;
 
     protected override void Validate(EntityEntry<IAggregateRoot> aggregate)
     {
         if (aggregate.Property("Id").IsTemporary)
             throw new InvalidOperationException(
                 $"'{aggregate.Metadata.ClrType.Name}' raised an event but gets its id from the database. The event " +
-                "log needs the id before the save, so create it in the application.");
+                "store needs the id before the save, so create it in the application.");
 
-        var record = EventLogRecord.Identify(aggregate.Metadata, aggregate.Property("Id").CurrentValue!);
-        var pending = aggregate.Context.ChangeTracker.Entries<EventLogEntry>()
+        var record = EventStoreRecord.Identify(aggregate.Metadata, aggregate.Property("Id").CurrentValue!);
+        var pending = aggregate.Context.ChangeTracker.Entries<EventStoreEntry>()
             .ToDictionary(e => e.Entity.EventId, e => (e.Entity.RecordType, e.Entity.RecordId));
         IDomainEvent? previous = null;
         foreach (var domainEvent in aggregate.Entity.DomainEvents)

@@ -178,7 +178,7 @@ public abstract class DomainEventInterceptor<TRecord> : SaveChangesInterceptor w
     private void OnFailed(DbContext context)
     {
         // Discard the rows made from aggregates' domain events: the events stay on the aggregates and are written
-        // again by the next save. Rows added directly (IEventPublisher, IEventLog) are kept, or a retry would
+        // again by the next save. Rows added directly (IEventPublisher, IEventStore) are kept, or a retry would
         // lose them.
         var pendingDomainEvents = context.ChangeTracker.Entries<IAggregateRoot>()
             .SelectMany(e => e.Entity.DomainEvents).Select(e => e.EventId).ToHashSet();

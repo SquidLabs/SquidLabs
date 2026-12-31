@@ -11,7 +11,7 @@ namespace SquidLabs.Tentacles.Application.Events;
 ///     Events raised by an aggregate that is being saved are written by themselves; don't append those. If one save
 ///     both raises and appends events for a record, they are numbered in the order they were created.
 /// </remarks>
-public interface IEventLog
+public interface IEventStore
 {
     /// <param name="recordId">The aggregate's id, of the same type as its <c>Id</c> property.</param>
     /// <param name="domainEvent">The event. Its type must be declared.</param>

@@ -1,10 +1,10 @@
 using System.Reflection;
 using SquidLabs.Tentacles.Domain.Events;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
 /// <summary>
-///     The event types an application saves to one event log. Every type needs an <c>[EventName]</c>: stored events
+///     The event types an application saves to one event store. Every type needs an <c>[EventName]</c>: stored events
 ///     are kept, so their names must not change when a class is renamed.
 /// </summary>
 public sealed class EventDeclarations
@@ -23,7 +23,7 @@ public sealed class EventDeclarations
             throw new ArgumentException($"'{eventType.FullName}' is not a concrete IDomainEvent.", nameof(eventType));
         var name = eventType.GetCustomAttribute<EventNameAttribute>()?.Name ??
                    throw new ArgumentException(
-                       $"Event '{eventType.FullName}' needs an [EventName] to be stored in an event log.",
+                       $"Event '{eventType.FullName}' needs an [EventName] to be stored in an event store.",
                        nameof(eventType));
         if (!_types.TryAdd(name, eventType) && _types[name] != eventType)
             throw new ArgumentException(
@@ -58,7 +58,7 @@ public sealed class EventDeclarations
         foreach (var (name, type) in other._types)
             if (_types.TryGetValue(name, out var mine) && mine != type)
                 throw new InvalidOperationException(
-                    $"Events '{mine.FullName}' and '{type.FullName}' in two event logs share the name '{name}'.");
+                    $"Events '{mine.FullName}' and '{type.FullName}' in two event stores share the name '{name}'.");
     }
 
     private static bool IsEvent(Type type) =>

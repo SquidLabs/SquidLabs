@@ -7,7 +7,7 @@ using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 /// <summary>
 ///     A small application with two event readers, that tests run as separate processes so that they can kill it.
@@ -26,8 +26,8 @@ public static class Worker
 
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
-        builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(connection).UseEventLog(sp));
-        builder.Services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
+        builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(connection).UseEventStore(sp));
+        builder.Services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>());
         builder.Services.AddEventReader<SalesDbContext>("one", EventReaderStart.Beginning, r => r.Handle<First>());
         builder.Services.AddEventReader<SalesDbContext>("two", EventReaderStart.Beginning, r => r.Handle<Second>());
         builder.Services.ConfigureEventReaders<SalesDbContext>(o =>

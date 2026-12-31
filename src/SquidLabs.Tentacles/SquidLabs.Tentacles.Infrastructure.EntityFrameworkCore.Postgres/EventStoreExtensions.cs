@@ -8,61 +8,61 @@ using Microsoft.Extensions.Options;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
 
-public static class EventLogExtensions
+public static class EventStoreExtensions
 {
     /// <summary>
-    ///     Registers the event log of <typeparamref name="TContext" />: declares its event types when the host starts,
-    ///     and provides <see cref="IEventLog" />. Also call <see cref="UseEventLog" /> on the DbContext's options and
-    ///     <see cref="AddEventLog(ModelBuilder, string?)" /> in its model, and run
-    ///     <see cref="EventLogScripts.Create" /> in a migration.
+    ///     Registers the event store of <typeparamref name="TContext" />: declares its event types when the host starts,
+    ///     and provides <see cref="IEventStore" />. Also call <see cref="UseEventStore" /> on the DbContext's options and
+    ///     <see cref="AddEventStore(ModelBuilder, string?)" /> in its model, and run
+    ///     <see cref="EventStoreScripts.Create" /> in a migration.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <param name="declare">Declares every event type that is saved to this log.</param>
+    /// <param name="declare">Declares every event type that is saved to this store.</param>
     /// <param name="serviceKey">
-    ///     Optional key for <see cref="IEventLog" />. With several logs in one host, give each a key and inject it with
-    ///     <c>[FromKeyedServices(key)] IEventLog</c>.
+    ///     Optional key for <see cref="IEventStore" />. With several stores in one host, give each a key and inject it with
+    ///     <c>[FromKeyedServices(key)] IEventStore</c>.
     /// </param>
-    public static IServiceCollection AddEventLog<TContext>(this IServiceCollection services,
+    public static IServiceCollection AddEventStore<TContext>(this IServiceCollection services,
         Action<EventDeclarations> declare, object? serviceKey = null) where TContext : DbContext
     {
         ArgumentNullException.ThrowIfNull(declare);
-        if (services.Any(d => d.ServiceType == typeof(EventLogStartup<TContext>)))
-            throw new InvalidOperationException($"{typeof(TContext).Name} already has an event log.");
-        if (services.Any(d => d.ServiceType == typeof(IEventLog) && Equals(d.ServiceKey, serviceKey)))
+        if (services.Any(d => d.ServiceType == typeof(EventStoreStartup<TContext>)))
+            throw new InvalidOperationException($"{typeof(TContext).Name} already has an event store.");
+        if (services.Any(d => d.ServiceType == typeof(IEventStore) && Equals(d.ServiceKey, serviceKey)))
             throw new InvalidOperationException(
-                "Another event log is registered with the same key. Pass a different serviceKey for each.");
+                "Another event store is registered with the same key. Pass a different serviceKey for each.");
 
         var declarations = new EventDeclarations();
         declare(declarations);
 
-        // The logs share one serializer, which knows each name once.
+        // The stores share one serializer, which knows each name once.
         foreach (var other in services.Select(d => d.IsKeyedService ? null : d.ImplementationInstance)
                      .OfType<EventDeclarations>())
             other.EnsureNoClash(declarations);
         services.AddSingleton(declarations);
 
-        services.TryAddSingleton(sp => new EventLogInterceptor(Serializer(sp)));
-        services.AddSingleton(sp => new EventLogStartup<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
+        services.TryAddSingleton(sp => new EventStoreInterceptor(Serializer(sp)));
+        services.AddSingleton(sp => new EventStoreStartup<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
             declarations, sp.GetServices<EventReader<TContext>>(),
             sp.GetServices<EventHandlerRegistration>(), Serializer(sp),
             // Only registered with AddEventReader.
             sp.GetService<IOptionsMonitor<EventReaderOptions>>()?.Get(EventReaderService<TContext>.OptionsName),
-            sp.GetService<ILogger<EventLogStartup<TContext>>>()));
-        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<EventLogStartup<TContext>>());
-        services.AddKeyedScoped<IEventLog>(serviceKey, (sp, _) =>
-            new EventLog<TContext>(sp.GetRequiredService<TContext>(), Serializer(sp)));
+            sp.GetService<ILogger<EventStoreStartup<TContext>>>()));
+        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<EventStoreStartup<TContext>>());
+        services.AddKeyedScoped<IEventStore>(serviceKey, (sp, _) =>
+            new EventStore<TContext>(sp.GetRequiredService<TContext>(), Serializer(sp)));
         return services;
     }
 
     /// <summary>
-    ///     Adds a reader to <typeparamref name="TContext" />'s event log. It gets each event of the types it handles
+    ///     Adds a reader to <typeparamref name="TContext" />'s event store. It gets each event of the types it handles
     ///     once, in order, in the same transaction as its own database work. Run
-    ///     <see cref="EventLogScripts.CreateReaders" /> and <see cref="EventLogScripts.CreateFailures" /> in a migration.
+    ///     <see cref="EventStoreScripts.CreateReaders" /> and <see cref="EventStoreScripts.CreateFailures" /> in a migration.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="name">A fixed name: the bookmark is stored under it.</param>
@@ -87,9 +87,9 @@ public static class EventLogExtensions
         services.TryAddSingleton(sp =>
         {
             // It registers the readers in the database when the application starts.
-            if (sp.GetService<EventLogStartup<TContext>>() is null)
+            if (sp.GetService<EventStoreStartup<TContext>>() is null)
                 throw new InvalidOperationException(
-                    $"{typeof(TContext).Name} has event readers but no event log. Call AddEventLog<{typeof(TContext).Name}>().");
+                    $"{typeof(TContext).Name} has event readers but no event store. Call AddEventStore<{typeof(TContext).Name}>().");
             return new EventReaderProcessor<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
                 sp.GetServices<EventReader<TContext>>(), Serializer(sp),
                 sp.GetRequiredService<IOptionsMonitor<EventReaderOptions>>()
@@ -113,22 +113,22 @@ public static class EventLogExtensions
         where TContext : DbContext where TStep : class, IEventReaderStep =>
         services.AddKeyedScoped<IEventReaderStep, TStep>(typeof(TContext));
 
-    /// <summary>Adds the event log interceptor to a DbContext's options, so raised events go to its event log.</summary>
-    public static DbContextOptionsBuilder UseEventLog(this DbContextOptionsBuilder options,
+    /// <summary>Adds the event store interceptor to a DbContext's options, so raised events go to its event store.</summary>
+    public static DbContextOptionsBuilder UseEventStore(this DbContextOptionsBuilder options,
         IServiceProvider serviceProvider) =>
-        options.AddInterceptors(serviceProvider.GetRequiredService<EventLogInterceptor>());
+        options.AddInterceptors(serviceProvider.GetRequiredService<EventStoreInterceptor>());
 
     /// <summary>
-    ///     Maps <see cref="EventLogEntry" /> to the table that <see cref="EventLogScripts.Create" /> creates. The table
+    ///     Maps <see cref="EventStoreEntry" /> to the table that <see cref="EventStoreScripts.Create" /> creates. The table
     ///     is left out of generated migrations.
     /// </summary>
     /// <param name="modelBuilder">The model builder.</param>
-    /// <param name="schema">The log's schema. By default the model's default schema, or else <c>public</c>.</param>
-    public static ModelBuilder AddEventLog(this ModelBuilder modelBuilder, string? schema = null)
+    /// <param name="schema">The store's schema. By default the model's default schema, or else <c>public</c>.</param>
+    public static ModelBuilder AddEventStore(this ModelBuilder modelBuilder, string? schema = null)
     {
-        modelBuilder.Entity<EventLogEntry>(b =>
+        modelBuilder.Entity<EventStoreEntry>(b =>
         {
-            b.ToTable("event_log", schema, t => t.ExcludeFromMigrations());
+            b.ToTable("event_store", schema, t => t.ExcludeFromMigrations());
             // EF Core inserts in key order, and event ids increase in the order events are created.
             b.HasKey(e => e.EventId);
             b.Property(e => e.EventId).HasColumnName("event_id").ValueGeneratedNever();

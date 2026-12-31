@@ -1,6 +1,6 @@
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
-/// <summary>Settings for the readers of one event log.</summary>
+/// <summary>Settings for the readers of one event store.</summary>
 public sealed class EventReaderOptions
 {
     /// <summary>How often an idle reader looks for new events. Default 1 second.</summary>

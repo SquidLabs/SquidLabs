@@ -1,7 +1,7 @@
 namespace SquidLabs.Tentacles.Domain.Events;
 
 /// <summary>
-///     Gives an aggregate a stable name in the event log, so its class can be renamed without starting a second
+///     Gives an aggregate a stable name in the event store, so its class can be renamed without starting a second
 ///     series of order numbers. Without it the class name is used. In a mapped class
 ///     hierarchy it belongs on the base class.
 /// </summary>

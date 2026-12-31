@@ -10,11 +10,11 @@ using Npgsql;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.DependencyInjection;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 using Xunit;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 /// <summary>What a test wants to happen in one copy's handler, and what it saw.</summary>
 public sealed class Hooks
@@ -92,7 +92,7 @@ public sealed class PreparedTransactionsTheoryAttribute : TheoryAttribute
 {
     public PreparedTransactionsTheoryAttribute()
     {
-        using var connection = new NpgsqlConnection(EventLogFixture.Server);
+        using var connection = new NpgsqlConnection(EventStoreFixture.Server);
         connection.Open();
         using var command = new NpgsqlCommand("show max_prepared_transactions", connection);
         if (command.ExecuteScalar() is "0")
@@ -119,7 +119,7 @@ public sealed class KillsConnectionOnce(Hooks hooks) : IEventReaderStep
 /// <summary>Renames every column that has no fixed name, like the packages for snake case do.</summary>
 public sealed class RenamingDbContext(DbContextOptions<RenamingDbContext> options) : DbContext(options)
 {
-    protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.AddEventLog("sales");
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.AddEventStore("sales");
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>
         configurationBuilder.Conventions.Add(_ => new Renaming());
@@ -136,11 +136,11 @@ public sealed class RenamingDbContext(DbContextOptions<RenamingDbContext> option
 public abstract class EventReaderTestBase : IAsyncLifetime
 {
     protected const string Reader = "write-down";
-    protected EventLogFixture _f = null!;
+    protected EventStoreFixture _f = null!;
 
     public async Task InitializeAsync()
     {
-        _f = await EventLogFixture.CreateAsync();
+        _f = await EventStoreFixture.CreateAsync();
         await _f.ExecuteAsync("""
             create table public.handled (id bigserial primary key, n int not null, reader text);
             grant insert on public.handled to public;
@@ -165,7 +165,7 @@ public abstract class EventReaderTestBase : IAsyncLifetime
         {
             services.AddSingleton<Hooks>();
             if (connection is not null)
-                services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(connection).UseEventLog(sp));
+                services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(connection).UseEventStore(sp));
             services.ConfigureEventReaders<SalesDbContext>(o =>
             {
                 o.RetryDelays = [.. Enumerable.Repeat(TimeSpan.FromMilliseconds(20), 9)];
@@ -308,7 +308,7 @@ public sealed class EventReaderTests : EventReaderTestBase
             "select pg_get_functiondef('sales.event_advance()'::regprocedure)"))!;
         Assert.Contains(takesNumber, source);
         await _f.ExecuteAsync(source.Replace(takesNumber, $"{takesNumber} perform pg_sleep(1);"), _f.Owner);
-        var advance = InSalesAsync(copy, db => db.AdvanceEventLogAsync());
+        var advance = InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
         while (0L.Equals(await _f.ExecuteAsync("""
                    select count(*) from pg_stat_activity
                    where datname = current_database() and wait_event = 'PgSleep'
@@ -462,7 +462,7 @@ public sealed class EventReaderTests : EventReaderTestBase
 
         await writing;
         await Task.WhenAll(reading);
-        Assert.Equal((await _f.LogAsync()).Select(e => e.N), await HandledAsync());
+        Assert.Equal((await _f.StoredAsync()).Select(e => e.N), await HandledAsync());
         Assert.Equal(kept, handledBy.Sum());
         Assert.All(handledBy, n => Assert.True(n > 0));
     }
@@ -533,15 +533,15 @@ public sealed class EventReaderTests : EventReaderTestBase
 
         // FORCE, because the functions run as the owner of the tables. No policy: every row is hidden.
         await _f.ExecuteAsync(
-            "alter table sales.event_log enable row level security, force row level security", _f.Owner);
+            "alter table sales.event_store enable row level security, force row level security", _f.Owner);
         var next = await Assert.ThrowsAsync<PostgresException>(() => copy.NextAsync());
         Assert.Contains("Row-level security would hide events from reader", next.MessageText);
         var advance = await Assert.ThrowsAsync<PostgresException>(() =>
-            InSalesAsync(copy, db => db.AdvanceEventLogAsync()));
+            InSalesAsync(copy, db => db.AdvanceEventStoreAsync()));
         Assert.Contains("Row-level security would hide events from event_advance", advance.MessageText);
         Assert.Equal(1, await BookmarkAsync());
 
-        await _f.ExecuteAsync("alter table sales.event_log no force row level security", _f.Owner);
+        await _f.ExecuteAsync("alter table sales.event_store no force row level security", _f.Owner);
         await ReadUntilAsync(copy, 2);
         await AssertHandledAsync(1, 2);
     }
@@ -563,7 +563,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         var e = await Assert.ThrowsAsync<InvalidOperationException>(() => _f.StartCopyAsync(s =>
         {
             s.AddSingleton<Hooks>();
-            // The returns log only declares OrderChanged.
+            // The returns store only declares OrderChanged.
             s.AddEventReader<ReturnsDbContext>("r", EventReaderStart.Beginning, r => r.Handle<NotedHandler>());
         }));
         Assert.Contains("isn't declared", e.Message);
@@ -583,7 +583,7 @@ public sealed class EventReaderTests : EventReaderTestBase
             services.AddEventReader<SalesDbContext>("b", EventReaderStart.Now, r => r.Handle<Hooks>()));
 
         using var provider = services.BuildServiceProvider();
-        Assert.Contains("no event log", Assert.Throws<InvalidOperationException>(() =>
+        Assert.Contains("no event store", Assert.Throws<InvalidOperationException>(() =>
             provider.GetRequiredService<EventReaderProcessor<SalesDbContext>>()).Message);
     }
 
@@ -688,7 +688,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         var e = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(configure: s =>
         {
             s.AddTentaclesOutbox(typeof(OrderChanged).Assembly);
-            s.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseTentacles(sp).UseEventLog(sp));
+            s.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseTentacles(sp).UseEventStore(sp));
             s.AddEventHandlerWithoutInbox<SalesHandler>();
         }));
         Assert.Contains("twice", e.Message);
@@ -705,20 +705,20 @@ public sealed class EventReaderTests : EventReaderTestBase
             {
                 sp.GetRequiredService<Hooks>().Trace
                     .Enqueue($"context for {sp.GetRequiredService<CurrentCustomer>().Name ?? "nobody"}");
-                o.UseNpgsql(_f.App).UseEventLog(sp);
+                o.UseNpgsql(_f.App).UseEventStore(sp);
             });
             s.AddScoped<CurrentCustomer>();
             s.AddEventReaderStep<SalesDbContext, CustomerStep>();
         });
         await SaveAsync(1);
-        await InSalesAsync(copy, db => db.AdvanceEventLogAsync());
+        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
         string? setting = null;
         copy.Hooks.OnEvent = async (db, _) => setting = (await db.Database
             .SqlQuery<string>($"select current_setting('app.customer') as \"Value\"").ToListAsync())[0];
         copy.Hooks.Trace.Clear();
 
         Assert.True(await copy.NextAsync());
-        var id = (await _f.LogAsync())[0].RecordId;
+        var id = (await _f.StoredAsync())[0].RecordId;
         Assert.Equal(["context for nobody", $"step {Reader} 1", $"context for {id}", "handler"], copy.Hooks.Trace);
         Assert.Equal("from-step", setting);
     }
@@ -727,7 +727,7 @@ public sealed class EventReaderTests : EventReaderTestBase
     public async Task Event_advance_refuses_a_transaction_that_has_written()
     {
         await using var save = await OpenSaveAsync(1);
-        var e = await Assert.ThrowsAsync<PostgresException>(() => save.Db.AdvanceEventLogAsync());
+        var e = await Assert.ThrowsAsync<PostgresException>(() => save.Db.AdvanceEventStoreAsync());
         Assert.Contains("has not written anything", e.MessageText);
     }
 
@@ -737,7 +737,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         var copy = await StartAsync();
         await SaveAsync(1);
         await SaveAsync(2);
-        await InSalesAsync(copy, db => db.AdvanceEventLogAsync());
+        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
         string[] types = ["sales.order-changed.v1"];
 
         for (var i = 0; i < 2; i++)
@@ -774,7 +774,7 @@ public sealed class EventReaderTests : EventReaderTestBase
     {
         var copy = await StartAsync();
         await SaveAsync(1);
-        await InSalesAsync(copy, db => db.AdvanceEventLogAsync());
+        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
         await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
@@ -801,7 +801,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
-            Assert.Equal(1, await db.AdvanceEventLogAsync());
+            Assert.Equal(1, await db.AdvanceEventStoreAsync());
             Assert.Null(await db.NextEventAsync(Reader, ["sales.order-changed.v1"]));
             Assert.Empty(await LocksAsync(db));
             Assert.True((await db.Database
@@ -830,12 +830,12 @@ public sealed class EventReaderTests : EventReaderTestBase
         var copy = await StartAsync(configure: s =>
         {
             if (way == "pool")
-                s.AddDbContextPool<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventLog(sp), 2);
+                s.AddDbContextPool<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventStore(sp), 2);
             else if (way == "retries")
                 s.AddDbContext<SalesDbContext>((sp, o) =>
-                    o.UseNpgsql(_f.App, n => n.EnableRetryOnFailure()).UseEventLog(sp));
+                    o.UseNpgsql(_f.App, n => n.EnableRetryOnFailure()).UseEventStore(sp));
             else
-                s.AddDbContextPool<SalesDbContext>((sp, o) => o.UseNpgsql(source).UseEventLog(sp), 2);
+                s.AddDbContextPool<SalesDbContext>((sp, o) => o.UseNpgsql(source).UseEventStore(sp), 2);
         });
         for (var n = 1; n <= 5; n++) await SaveAsync(n);
         await ReadUntilAsync(copy, 5);
@@ -851,7 +851,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         var copy = await StartAsync(configure: s =>
         {
             s.AddDbContextPool<SalesDbContext>((sp, o) =>
-                o.UseNpgsql(_f.App, n => n.MapEnum<Mood>("mood", "public")).UseEventLog(sp), 1);
+                o.UseNpgsql(_f.App, n => n.MapEnum<Mood>("mood", "public")).UseEventStore(sp), 1);
             s.AddEventReaderStep<SalesDbContext, KillsConnectionOnce>();
         });
         await SaveAsync(1);
@@ -877,7 +877,7 @@ public sealed class EventReaderTests : EventReaderTestBase
     {
         var copy = await StartAsync();
         await SaveAsync(1);
-        await InSalesAsync(copy, db => db.AdvanceEventLogAsync());
+        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
 
         await using var renamed = new RenamingDbContext(
             new DbContextOptionsBuilder<RenamingDbContext>().UseNpgsql(_f.App).Options);
@@ -899,10 +899,10 @@ public sealed class EventReaderTests : EventReaderTestBase
                 : Task.CompletedTask
         };
         builder.Services.AddSingleton(hooks);
-        builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventLog(sp));
-        builder.Services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventLog(sp));
-        builder.Services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
-        builder.Services.AddEventLog<ReturnsDbContext>(e => e.Add<OrderChanged>(), "returns");
+        builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventStore(sp));
+        builder.Services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(_f.App).UseEventStore(sp));
+        builder.Services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>());
+        builder.Services.AddEventStore<ReturnsDbContext>(e => e.Add<OrderChanged>(), "returns");
         builder.Services.AddEventReader<SalesDbContext>(Reader, EventReaderStart.Beginning,
             r => r.Handle<SalesHandler>().Handle<AddOrderHandler>());
         builder.Services.AddEventReader<ReturnsDbContext>(Reader, EventReaderStart.Beginning,
@@ -926,7 +926,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         Assert.Equal("n=1,n=2,n=3", await _f.ExecuteAsync(
             "select string_agg(\"Note\", ',' order by \"Note\") from sales.orders where \"Note\" is not null"));
 
-        // The other application's log, in a schema whose name needs quoting.
+        // The other application's store, in a schema whose name needs quoting.
         await using (var scope = _f.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ReturnsDbContext>();

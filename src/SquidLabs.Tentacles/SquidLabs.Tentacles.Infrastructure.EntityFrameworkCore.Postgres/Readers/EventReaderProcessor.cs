@@ -10,7 +10,7 @@ using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
 /// <summary>
-///     Handles events for the readers of <typeparamref name="TContext" />'s event log, one event per transaction.
+///     Handles events for the readers of <typeparamref name="TContext" />'s event store, one event per transaction.
 ///     <see cref="EventReaderService{TContext}" /> runs it in the background; tests and tools can call it directly.
 /// </summary>
 /// <remarks>
@@ -61,7 +61,7 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
     private async Task AdvanceAsync(CancellationToken cancellationToken)
     {
         await using var scope = _scopes.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<TContext>().AdvanceEventLogAsync(cancellationToken)
+        await scope.ServiceProvider.GetRequiredService<TContext>().AdvanceEventStoreAsync(cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -70,18 +70,18 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         // This context only reads the event and moves the bookmark. The handlers get one of their own, on the same
         // connection and transaction, because the steps have to run before theirs is created.
         await using var scope = _scopes.CreateAsyncScope();
-        var log = scope.ServiceProvider.GetRequiredService<TContext>();
+        var store = scope.ServiceProvider.GetRequiredService<TContext>();
 
         // The strategy is needed if the application turned on EnableRetryOnFailure, which otherwise rejects transactions
         // like this. It doesn't see errors of the event itself, because the reader has its own waits for those.
         StoredEvent? stored = null;
         Exception? error = null;
         var interrupted = false;
-        await log.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
+        await store.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
         {
-            await using var transaction = await log.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+            await using var transaction = await store.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                 .ConfigureAwait(false);
-            stored = await log.NextEventAsync(name, reader.Types, ct).ConfigureAwait(false);
+            stored = await store.NextEventAsync(name, reader.Types, ct).ConfigureAwait(false);
             if (stored is null)
             {
                 // The bookmark may have moved past events of other types.
@@ -94,16 +94,16 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
                 stored.Position, stored.RecordType, stored.RecordId);
             try
             {
-                await RunWithLimitAsync(name, reader.Handlers[stored.Type], stored, log, transaction, ct)
+                await RunWithLimitAsync(name, reader.Handlers[stored.Type], stored, store, transaction, ct)
                     .ConfigureAwait(false);
-                await log.EventDoneAsync(name, stored, ct).ConfigureAwait(false);
+                await store.EventDoneAsync(name, stored, ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
                 error = e;
                 interrupted = e is not HandlerTimeoutException &&
-                              EventFailure.IsInterruption(e, log.Database.GetDbConnection());
+                              EventFailure.IsInterruption(e, store.Database.GetDbConnection());
             }
         }, cancellationToken).ConfigureAwait(false);
 
@@ -138,13 +138,13 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
     }
 
     private async Task RunWithLimitAsync(string name, IEnumerable<EventHandlerRegistration> handlers,
-        StoredEvent stored, TContext log, IDbContextTransaction transaction, CancellationToken cancellationToken)
+        StoredEvent stored, TContext store, IDbContextTransaction transaction, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(_options.HandlerTimeout);
         try
         {
-            await RunHandlersAsync(name, handlers, stored, log, transaction, limit.Token).ConfigureAwait(false);
+            await RunHandlersAsync(name, handlers, stored, store, transaction, limit.Token).ConfigureAwait(false);
         }
         catch (Exception e) when (TimedOut())
         {
@@ -161,14 +161,14 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         : TimeoutException($"The handler took longer than its limit of {limit}.", inner);
 
     private async Task RunHandlersAsync(string name, IEnumerable<EventHandlerRegistration> handlers, StoredEvent stored,
-        TContext log, IDbContextTransaction transaction, CancellationToken cancellationToken)
+        TContext store, IDbContextTransaction transaction, CancellationToken cancellationToken)
     {
         var domainEvent = _serializer.Deserialize(stored.Type, stored.Payload) ??
                           throw new InvalidOperationException($"The serializer does not know the event '{stored.Type}'.");
 
         await using var scope = _scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
-        var connection = log.Database.GetDbConnection();
+        var connection = store.Database.GetDbConnection();
         var dbTransaction = transaction.GetDbTransaction();
 
         var context = new EventReaderStepContext(name, stored, connection, dbTransaction);

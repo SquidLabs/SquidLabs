@@ -4,9 +4,9 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventLog;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 [EventName("sales.order-changed.v1")]
 public sealed record OrderChanged(int N) : DomainEvent;
@@ -82,7 +82,7 @@ public abstract class ShopDbContext(DbContextOptions options, string schema) : D
             b.ToTable("parcel");
             b.Property(p => p.Id).HasConversion(id => id.ToByteArray(), v => new Guid(v)).ValueGeneratedNever();
         });
-        modelBuilder.AddEventLog();
+        modelBuilder.AddEventStore();
         modelBuilder.ApplyAggregateConventions();
     }
 }
@@ -93,7 +93,7 @@ public sealed class SalesDbContext(DbContextOptions<SalesDbContext> options) : S
 public sealed class ReturnsDbContext(DbContextOptions<ReturnsDbContext> options)
     : ShopDbContext(options, "Return's {1} \"log\"");
 
-/// <summary>What an application writes: its own tables, then the event log's scripts.</summary>
+/// <summary>What an application writes: its own tables, then the event store's scripts.</summary>
 public abstract class CreateShop(string schema) : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -103,9 +103,9 @@ public abstract class CreateShop(string schema) : Migration
         {
             Id = t.Column<Guid>(), Note = t.Column<string>(maxLength: 10, nullable: true), version = t.Column<int>()
         }, schema, t => t.PrimaryKey("pk_orders", o => o.Id));
-        migrationBuilder.Sql(EventLogScripts.Create(schema));
-        migrationBuilder.Sql(EventLogScripts.CreateReaders(schema));
-        migrationBuilder.Sql(EventLogScripts.CreateFailures(schema));
+        migrationBuilder.Sql(EventStoreScripts.Create(schema));
+        migrationBuilder.Sql(EventStoreScripts.CreateReaders(schema));
+        migrationBuilder.Sql(EventStoreScripts.CreateFailures(schema));
     }
 }
 

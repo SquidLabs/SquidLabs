@@ -2,14 +2,14 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
-/// <summary>An event as a reader gets it from the event log.</summary>
+/// <summary>An event as a reader gets it from the event store.</summary>
 /// <remarks>The column names are fixed, so a naming convention of the application doesn't change them.</remarks>
 public sealed class StoredEvent
 {
     /// <summary>Where the reader's bookmark was when it got this event.</summary>
     [Column("from_position")] public long FromPosition { get; init; }
 
-    /// <summary>The event's number across the whole log.</summary>
+    /// <summary>The event's number across the whole store.</summary>
     [Column("position")] public long Position { get; init; }
 
     [Column("event_id")] public Guid EventId { get; init; }
