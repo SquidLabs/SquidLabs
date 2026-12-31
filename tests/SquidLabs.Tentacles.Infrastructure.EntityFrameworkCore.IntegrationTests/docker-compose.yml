@@ -2,6 +2,8 @@
 services:
   postgres:
     image: "postgres:16"
+    # The prepared transaction tests need this. The default is 0.
+    command: ["-c", "max_prepared_transactions=10"]
     environment:
       POSTGRES_PASSWORD: postgres
     ports:

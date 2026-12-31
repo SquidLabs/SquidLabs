@@ -1,18 +1,23 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
 
 /// <summary>
-///     Declares the application's event types in <typeparamref name="TContext" />'s event log and checks the log's
-///     settings. Runs before any other hosted service starts, so before the application takes requests; if it fails,
-///     the application doesn't start. Apply migrations before starting the host.
+///     Declares the application's event types in <typeparamref name="TContext" />'s event log, checks the log's settings
+///     and registers its readers. Runs before any other hosted service starts, so before the application takes requests;
+///     if it fails, the application doesn't start. Apply migrations before starting the host.
 /// </summary>
 public sealed class EventLogStartup<TContext>(
     IServiceScopeFactory scopes,
     EventDeclarations declarations,
+    IEnumerable<EventReader<TContext>> readers,
+    IEnumerable<EventHandlerRegistration> outboxHandlers,
     IEventSerializer serializer) : IHostedLifecycleService where TContext : DbContext
 {
     /// <summary>Does the work. Tests and tools that don't run a host can call it directly.</summary>
@@ -20,17 +25,38 @@ public sealed class EventLogStartup<TContext>(
     {
         await using var scope = scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<TContext>();
-        var log = context.Model.FindEntityType(typeof(EventLogEntry)) ??
-                  throw new InvalidOperationException(
-                      $"{typeof(TContext).Name} has no event log. Call modelBuilder.AddEventLog() in OnModelCreating.");
-
+        var schema = EventLogScripts.SchemaOf(context);
         EventLogRecord.EnsureDistinctNames(context.Model);
 
-        var schema = EventLogScripts.QuoteIdentifier(log.GetSchema() ?? "public");
         var names = declarations.Types.Select(serializer.GetName).ToArray();
-        // Braces are placeholders to ExecuteSqlRaw.
-        var sql = $"select {schema.Replace("{", "{{").Replace("}", "}}")}.event_declare({{0}})";
+        var sql = $"select {schema}.event_declare({{0}})";
         await context.Database.ExecuteSqlRawAsync(sql, [names], cancellationToken).ConfigureAwait(false);
+
+        foreach (var reader in readers)
+        {
+            var unknown = reader.Handlers.Select(h => h.EventType).FirstOrDefault(t => !declarations.Types.Contains(t));
+            if (unknown is not null)
+                throw new InvalidOperationException(
+                    $"Event reader '{reader.Name}' handles '{unknown.FullName}', which isn't declared in the event log " +
+                    $"of {typeof(TContext).Name}.");
+            EnsureHandledOnce(context, reader);
+            await context.RegisterEventReaderAsync(reader.Name, reader.Start, reader.TypeNames(serializer),
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>With both the outbox and the log, a domain event goes to both. A handler must only listen to one.</summary>
+    private void EnsureHandledOnce(TContext context, EventReader<TContext> reader)
+    {
+        var interceptors = context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.Interceptors;
+        if (interceptors?.OfType<DomainEventOutboxInterceptor>().Any() != true) return;
+
+        var twice = reader.Handlers.FirstOrDefault(h =>
+            outboxHandlers.Any(o => o.HandlerType == h.HandlerType && o.EventType == h.EventType));
+        if (twice is not null)
+            throw new InvalidOperationException(
+                $"'{twice.HandlerType.Name}' would handle each '{twice.EventType.Name}' twice: in event reader " +
+                $"'{reader.Name}' and through the outbox. Remove it from one of them.");
     }
 
     Task IHostedLifecycleService.StartingAsync(CancellationToken cancellationToken) => DeclareAsync(cancellationToken);

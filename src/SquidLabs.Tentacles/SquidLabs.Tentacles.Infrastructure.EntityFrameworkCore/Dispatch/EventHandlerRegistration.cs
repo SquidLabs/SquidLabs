@@ -38,7 +38,8 @@ public sealed class EventHandlerRegistration
     /// <summary>The name stored in the inbox: the handler's full type name.</summary>
     public string Name { get; }
 
-    internal Task InvokeAsync(object handler, object @event, CancellationToken cancellationToken) =>
+    /// <summary>Calls the handler with the event.</summary>
+    public Task InvokeAsync(object handler, object @event, CancellationToken cancellationToken) =>
         _invoke(handler, @event, cancellationToken);
 
     private static Task InvokeTyped<TEvent>(object handler, object @event, CancellationToken cancellationToken)

@@ -16,13 +16,17 @@ public sealed class EventLogFixture : IAsyncDisposable
 {
     private readonly string _admin;
     private readonly string _name = $"eventlog_{Guid.NewGuid():N}";
-    private readonly string _server = Environment.GetEnvironmentVariable("TENTACLES_TEST_POSTGRES") ??
+
+    internal static string Server { get; } = Environment.GetEnvironmentVariable("TENTACLES_TEST_POSTGRES") ??
                                       "Host=localhost;Port=5432;Username=postgres;Password=postgres";
 
-    private EventLogFixture() => _admin = $"{_server};Database={_name}";
+    private readonly List<ServiceProvider> _copies = [];
+
+    private EventLogFixture() => _admin = $"{Server};Database={_name}";
 
     public ServiceProvider Services { get; private set; } = null!;
     public string App { get; private set; } = null!;
+    public string Owner => $"{_admin};Options=-c role={OwnerRole}";
     private string OwnerRole => $"{_name}_owner";
     private string AppRole => $"{_name}_app";
 
@@ -31,28 +35,43 @@ public sealed class EventLogFixture : IAsyncDisposable
         var f = new EventLogFixture();
         await f.CreateDatabaseAsync();
 
+        f.Services = await f.StartCopyAsync(declare: declare);
+        return f;
+    }
+
+    /// <summary>
+    ///     Another running copy of the application, with its own services. <paramref name="configure" /> runs first and
+    ///     can register SalesDbContext in its own way.
+    /// </summary>
+    public async Task<ServiceProvider> StartCopyAsync(Action<IServiceCollection>? configure = null,
+        bool declare = true)
+    {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(f.App).UseEventLog(sp));
-        services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(f.App).UseEventLog(sp));
-        services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
+        configure?.Invoke(services);
+        // A second AddDbContext would add its options to those of the first.
+        if (services.All(d => d.ServiceType != typeof(SalesDbContext)))
+            services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(App).UseEventLog(sp));
+        services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(App).UseEventLog(sp));
+        services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>().Add<OrderNoted>());
         services.AddEventLog<ReturnsDbContext>(e => e.Add<OrderChanged>(), "returns");
-        f.Services = services.BuildServiceProvider(new ServiceProviderOptions
+        var copy = services.BuildServiceProvider(new ServiceProviderOptions
             { ValidateScopes = true, ValidateOnBuild = true });
-        if (!declare) return f;
+        _copies.Add(copy);
+        if (!declare) return copy;
 
-        await f.Services.GetRequiredService<EventLogStartup<SalesDbContext>>().DeclareAsync();
-        await f.Services.GetRequiredService<EventLogStartup<ReturnsDbContext>>().DeclareAsync();
-        return f;
+        await copy.GetRequiredService<EventLogStartup<SalesDbContext>>().DeclareAsync();
+        await copy.GetRequiredService<EventLogStartup<ReturnsDbContext>>().DeclareAsync();
+        return copy;
     }
 
     private async Task CreateDatabaseAsync()
     {
-        await ExecuteAsync($"create role {OwnerRole}", _server);
-        await ExecuteAsync($"create role {AppRole} login password 'app'", _server);
-        await ExecuteAsync($"create database {_name} owner {OwnerRole}", _server);
+        await ExecuteAsync($"create role {OwnerRole}", Server);
+        await ExecuteAsync($"create role {AppRole} login password 'app'", Server);
+        await ExecuteAsync($"create database {_name} owner {OwnerRole}", Server);
 
-        var owner = $"{_admin};Options=-c role={OwnerRole}";
+        var owner = Owner;
         await using (var sales = new SalesDbContext(Options<SalesDbContext>(owner)))
             await sales.Database.MigrateAsync();
         await using (var returns = new ReturnsDbContext(Options<ReturnsDbContext>(owner)))
@@ -64,6 +83,10 @@ public sealed class EventLogFixture : IAsyncDisposable
                 grant select, insert, update on {schema}.orders to {AppRole};
                 grant insert on {schema}.event_log to {AppRole};
                 grant execute on function {schema}.event_declare(text[]) to {AppRole};
+                grant execute on function {schema}.event_advance() to {AppRole};
+                grant execute on function {schema}.event_register(text, boolean, text[]) to {AppRole};
+                grant execute on function {schema}.event_next(text, text[]) to {AppRole};
+                grant execute on function {schema}.event_done(text, bigint, bigint) to {AppRole};
                 """, owner);
 
         App = new NpgsqlConnectionStringBuilder(_admin) { Username = AppRole, Password = "app" }.ConnectionString;
@@ -110,9 +133,9 @@ public sealed class EventLogFixture : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Services.DisposeAsync();
-        await ExecuteAsync($"drop database {_name} with (force)", _server);
-        await ExecuteAsync($"drop role {OwnerRole}; drop role {AppRole}", _server);
+        foreach (var copy in _copies) await copy.DisposeAsync();
+        await ExecuteAsync($"drop database {_name} with (force)", Server);
+        await ExecuteAsync($"drop role {OwnerRole}; drop role {AppRole}", Server);
     }
 }
 

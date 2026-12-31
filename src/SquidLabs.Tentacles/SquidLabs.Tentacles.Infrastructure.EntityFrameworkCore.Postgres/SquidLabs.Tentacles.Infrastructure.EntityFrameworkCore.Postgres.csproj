@@ -18,6 +18,7 @@
 
     <ItemGroup>
         <EmbeddedResource Include="EventLog\event-log.sql" LogicalName="event-log.sql"/>
+        <EmbeddedResource Include="EventLog\event-readers.sql" LogicalName="event-readers.sql"/>
     </ItemGroup>
 
     <ItemGroup>
