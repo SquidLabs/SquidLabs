@@ -9,7 +9,10 @@ public sealed class StoredEvent
     /// <summary>Where the reader's bookmark was when it got this event.</summary>
     [Column("from_position")] public long FromPosition { get; init; }
 
-    /// <summary>The event's number across the whole store.</summary>
+    /// <summary>
+    ///     The event's number across the whole store. 0 means that this isn't an event: records were set aside to wait for
+    ///     another version of the reader. Commit that, and ask for the next event again.
+    /// </summary>
     [Column("position")] public long Position { get; init; }
 
     [Column("event_id")] public Guid EventId { get; init; }

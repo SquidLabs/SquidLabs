@@ -20,7 +20,6 @@ public sealed class MinusHandler(SalesDbContext db) : IEventHandler<OrderChanged
 public sealed class EventFailureTests : EventReaderTestBase
 {
     private static readonly TimeSpan Never = TimeSpan.FromHours(1);
-    private static readonly string[] Types = ["sales.order-changed.v1"];
 
     private static void Fails(Copy copy, params int[] numbers) => copy.Hooks.OnEvent = (_, n) =>
         numbers.Contains(n) ? throw new InvalidOperationException($"{n} fails") : Task.CompletedTask;
@@ -265,11 +264,11 @@ public sealed class EventFailureTests : EventReaderTestBase
         var stored = await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
-            return (await db.NextEventAsync(Reader, Types))!;
+            return (await db.NextEventAsync(Reader, 1))!;
         });
         Assert.Equal(1, stored.Attempts);
         Task<EventFailureResult> ReportAsync() =>
-            InSalesAsync(copy, db => db.EventFailedAsync(Reader, stored, "late", options));
+            InSalesAsync(copy, db => db.EventFailedAsync(Reader, 1, stored, "late", options));
 
         // Another copy failed on it too.
         Assert.Equal(EventFailureResult.SetAside, await ReportAsync());
@@ -418,7 +417,7 @@ public sealed class EventFailureTests : EventReaderTestBase
         var stored = await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
-            return (await db.NextEventAsync(Reader, Types))!;
+            return (await db.NextEventAsync(Reader, 1))!;
         });
         Assert.Equal((1, 3, false), (stored.FromPosition, stored.Position, stored.WasSetAside));
 
@@ -428,15 +427,15 @@ public sealed class EventFailureTests : EventReaderTestBase
         await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
-            var first = (await db.NextEventAsync(Reader, Types))!;
+            var first = (await db.NextEventAsync(Reader, 1))!;
             Assert.Equal((1, true), (first.Position, first.WasSetAside));
-            await db.EventDoneAsync(Reader, first);
+            await db.EventDoneAsync(Reader, 1, first);
             await transaction.CommitAsync();
             return 0;
         });
 
         Assert.Equal(EventFailureResult.Moved,
-            await InSalesAsync(copy, db => db.EventFailedAsync(Reader, stored, "fails", options)));
+            await InSalesAsync(copy, db => db.EventFailedAsync(Reader, 1, stored, "fails", options)));
         await ReadUntilAsync(copy, 2);
         await AssertHandledAsync(2, 3);
     }
@@ -569,18 +568,5 @@ public sealed class EventFailureTests : EventReaderTestBase
         }
 
         Assert.Equal(2, (await SetAsideAsync("one")).SetAside);
-    }
-
-    private async Task<int[]> HandledByAsync(string reader) => (int[])(await _f.ExecuteAsync(
-        $"select coalesce(array_agg(n order by id), '{{}}') from public.handled where reader = '{reader}'"))!;
-
-    private static async Task WaitUntilAsync(Func<Task<bool>> condition)
-    {
-        var time = Stopwatch.StartNew();
-        while (!await condition())
-        {
-            Assert.True(time.Elapsed < TimeSpan.FromSeconds(120), "It took too long.");
-            await Task.Delay(50);
-        }
     }
 }

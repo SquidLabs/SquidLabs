@@ -25,55 +25,92 @@ public static class EventReaderDatabaseExtensions
             .ToListAsync(cancellationToken).ConfigureAwait(false)).Single();
 
     /// <summary>
-    ///     Adds a reader if it is new. A known reader keeps its bookmark, and gets the types it doesn't have yet.
+    ///     Adds a reader if it is new. A known reader keeps its bookmark. If the version is newer than the running one,
+    ///     it takes over and copies with an older version get no more events. That waits for an event that is being
+    ///     handled. Fails if this version was registered with other types.
     /// </summary>
-    public static Task RegisterEventReaderAsync(this DbContext context, string reader, EventReaderStart start,
-        string[] types, CancellationToken cancellationToken = default) =>
-        context.Database.ExecuteSqlRawAsync($"select {Schema(context)}.event_register({{0}}, {{1}}, {{2}})",
-            [reader, start == EventReaderStart.Beginning, types], cancellationToken);
+    public static Task RegisterEventReaderAsync(this DbContext context, string reader, int version,
+        EventReaderStart start, string[] types, CancellationToken cancellationToken = default) =>
+        context.Database.ExecuteSqlRawAsync($"select {Schema(context)}.event_register({{0}}, {{1}}, {{2}}, {{3}})",
+            [reader, version, start == EventReaderStart.Beginning, types], cancellationToken);
 
     /// <summary>
-    ///     The reader's next event, or null if there is none or another copy is busy with this reader. Fails if the
-    ///     event isn't one of the types that the caller handles. Keeps the reader locked until the current transaction ends.
+    ///     For an operator: rolls a reader back to a version that was registered before, or forward again. First stop
+    ///     every copy with a newer version: one that starts later makes its version the running one again. Records with
+    ///     an event that only the newest version handles wait until it is back. If a copy is handling an event, this
+    ///     waits for it, without a time limit of its own.
     /// </summary>
-    public static async Task<StoredEvent?> NextEventAsync(this DbContext context, string reader, string[] types,
+    public static async Task SetEventReaderVersionAsync(this DbContext context, string reader, int version,
+        CancellationToken cancellationToken = default)
+    {
+        var usual = context.Database.GetCommandTimeout();
+        context.Database.SetCommandTimeout(0);
+        try
+        {
+            await context.Database.ExecuteSqlRawAsync($"select {Schema(context)}.event_set_version({{0}}, {{1}})",
+                [reader, version], cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            context.Database.SetCommandTimeout(usual);
+        }
+    }
+
+    /// <summary>Says that a copy of the application is running, and which versions of its readers it has.</summary>
+    public static Task EventCopySeenAsync(this DbContext context, Guid copy, string[] readers, int[] versions,
+        CancellationToken cancellationToken = default) =>
+        context.Database.ExecuteSqlRawAsync($"select {Schema(context)}.event_copy_seen({{0}}, {{1}}, {{2}})",
+            [copy, readers, versions], cancellationToken);
+
+    /// <summary>Says that a copy of the application stops.</summary>
+    public static Task EventCopyGoneAsync(this DbContext context, Guid copy,
+        CancellationToken cancellationToken = default) =>
+        context.Database.ExecuteSqlRawAsync($"select {Schema(context)}.event_copy_gone({{0}})", [copy],
+            cancellationToken);
+
+    /// <summary>
+    ///     The reader's next event, or null if there is none, another copy is busy with this reader or another version
+    ///     of it runs. Keeps the reader locked until the current transaction ends. Commit it also after null, or after an
+    ///     event with <see cref="StoredEvent.Position" /> 0, which means: commit, and ask again.
+    /// </summary>
+    public static async Task<StoredEvent?> NextEventAsync(this DbContext context, string reader, int version,
         CancellationToken cancellationToken = default)
     {
         if (context.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Start a transaction first: it keeps the reader locked.");
         return (await context.Database.SqlQueryRaw<StoredEvent>(
-                $"select * from {Schema(context)}.event_next({{0}}, {{1}})", reader, types)
+                $"select * from {Schema(context)}.event_next({{0}}, {{1}})", reader, version)
             .ToListAsync(cancellationToken).ConfigureAwait(false)).SingleOrDefault();
     }
 
     /// <summary>
     ///     Marks the event as handled, in the same transaction as <see cref="NextEventAsync" /> and the work.
     /// </summary>
-    public static Task EventDoneAsync(this DbContext context, string reader, StoredEvent stored,
+    public static Task EventDoneAsync(this DbContext context, string reader, int version, StoredEvent stored,
         CancellationToken cancellationToken = default) =>
         context.Database.ExecuteSqlRawAsync(
-            $"select {Schema(context)}.event_done({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}}, {{6}})",
-            [reader, stored.FromPosition, stored.Position, stored.RecordType, stored.RecordId, stored.OrderNumber,
-                stored.WasSetAside], cancellationToken);
+            $"select {Schema(context)}.event_done({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}}, {{6}}, {{7}})",
+            [reader, version, stored.FromPosition, stored.Position, stored.RecordType, stored.RecordId,
+                stored.OrderNumber, stored.WasSetAside], cancellationToken);
 
     /// <summary>
     ///     Records that the event failed: sets its record aside and moves the bookmark on. Call it after the event's
     ///     own transaction was undone.
     /// </summary>
-    public static Task<EventFailureResult> EventFailedAsync(this DbContext context, string reader, StoredEvent stored,
-        string error, EventReaderOptions options, CancellationToken cancellationToken = default) =>
+    public static Task<EventFailureResult> EventFailedAsync(this DbContext context, string reader, int version,
+        StoredEvent stored, string error, EventReaderOptions options, CancellationToken cancellationToken = default) =>
         FailureAsync(context, $"select {Schema(context)}.event_failed({FailureParameters}) as \"Value\"",
-            [.. FailureValues(reader, stored, error, options)], cancellationToken);
+            [.. FailureValues(reader, version, stored, error, options)], cancellationToken);
 
     /// <summary>
     ///     Records that the event was cut off by something else, such as a lost connection, so it is tried again soon.
     ///     After the last of <see cref="EventReaderOptions.InterruptedDelays" /> it counts as failed.
     /// </summary>
-    public static Task<EventFailureResult> EventInterruptedAsync(this DbContext context, string reader,
+    public static Task<EventFailureResult> EventInterruptedAsync(this DbContext context, string reader, int version,
         StoredEvent stored, string error, EventReaderOptions options, CancellationToken cancellationToken = default) =>
         FailureAsync(context,
-            $"select {Schema(context)}.event_interrupted({FailureParameters}, {{10}}) as \"Value\"",
-            [.. FailureValues(reader, stored, error, options), options.InterruptedDelays.ToArray()],
+            $"select {Schema(context)}.event_interrupted({FailureParameters}, {{11}}) as \"Value\"",
+            [.. FailureValues(reader, version, stored, error, options), options.InterruptedDelays.ToArray()],
             cancellationToken);
 
     /// <summary>
@@ -130,11 +167,12 @@ public static class EventReaderDatabaseExtensions
         context.Database.SqlQueryRaw<EventReaderStatus>($"select * from {Schema(context)}.event_status()")
             .ToListAsync(cancellationToken);
 
-    private const string FailureParameters = "{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}";
+    private const string FailureParameters = "{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, {10}";
 
-    private static object[] FailureValues(string reader, StoredEvent stored, string error, EventReaderOptions options) =>
+    private static object[] FailureValues(string reader, int version, StoredEvent stored, string error,
+        EventReaderOptions options) =>
     [
-        reader, stored.FromPosition, stored.Position, stored.RecordType, stored.RecordId, stored.OrderNumber,
+        reader, version, stored.FromPosition, stored.Position, stored.RecordType, stored.RecordId, stored.OrderNumber,
         new NpgsqlParameter
             { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)stored.Attempts ?? DBNull.Value },
         error, options.RetryDelays.ToArray(), options.MaxSetAside

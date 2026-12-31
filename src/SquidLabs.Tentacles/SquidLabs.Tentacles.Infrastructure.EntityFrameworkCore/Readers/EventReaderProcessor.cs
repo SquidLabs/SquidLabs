@@ -23,7 +23,6 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 public sealed class EventReaderProcessor<TContext> where TContext : DbContext
 {
     private readonly Dictionary<string, Reader> _readers;
-    private readonly IEventStoreDatabase _database;
     private readonly IServiceScopeFactory _scopes;
     private readonly IEventSerializer _serializer;
     private readonly EventReaderOptions _options;
@@ -33,16 +32,17 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         IEventSerializer serializer, IEventStoreDatabase database, EventReaderOptions options,
         ILogger<EventReaderProcessor<TContext>> logger)
     {
-        _database = database;
+        Database = database;
         _options = options;
         _logger = logger;
         _scopes = scopes;
         _serializer = serializer;
         _readers = readers.ToDictionary(r => r.Name, r => new Reader(
-                r.Handlers.ToLookup(h => serializer.GetName(h.EventType), StringComparer.Ordinal),
-                r.TypeNames(serializer)),
+                r.Handlers.ToLookup(h => serializer.GetName(h.EventType), StringComparer.Ordinal), r.Version),
             StringComparer.Ordinal);
     }
+
+    internal IEventStoreDatabase Database { get; }
 
     /// <summary>
     ///     Handles the reader's next event: the handlers' work and the bookmark are committed together. Returns false
@@ -67,7 +67,7 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
     {
         await using var scope = _scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<TContext>();
-        await _database.FindNewEventsAsync(context, cancellationToken).ConfigureAwait(false);
+        await Database.FindNewEventsAsync(context, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> TryHandleAsync(string name, Reader reader, CancellationToken cancellationToken)
@@ -86,10 +86,10 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         {
             await using var transaction = await store.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                 .ConfigureAwait(false);
-            stored = await _database.NextEventAsync(store, name, reader.Types, ct).ConfigureAwait(false);
-            if (stored is null)
+            stored = await Database.NextEventAsync(store, name, reader.Version, ct).ConfigureAwait(false);
+            if (stored is null or { Position: 0 })
             {
-                // The bookmark may have moved past events of other types.
+                // Something may have changed: the bookmark can pass events of other types, or records can wait for another version.
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
                 return;
             }
@@ -101,36 +101,36 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             {
                 await RunWithLimitAsync(name, reader.Handlers[stored.Type], stored, store, transaction, ct)
                     .ConfigureAwait(false);
-                await _database.EventDoneAsync(store, name, stored, ct).ConfigureAwait(false);
+                await Database.EventDoneAsync(store, name, reader.Version, stored, ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
                 error = e;
                 interrupted = e is not HandlerTimeoutException &&
-                              _database.IsInterruption(e, store.Database.GetDbConnection());
+                              Database.IsInterruption(e, store.Database.GetDbConnection());
             }
         }, cancellationToken).ConfigureAwait(false);
 
         if (stored is null) return false;
         if (error is not null)
-            await RecordAsync(name, stored, error, interrupted, cancellationToken).ConfigureAwait(false);
+            await RecordAsync(name, reader.Version, stored, error, interrupted, cancellationToken).ConfigureAwait(false);
         // A record that catches up keeps the reader busy, so it wouldn't otherwise look for newly saved events, and
         // those have to take turns with it.
         if (stored.WasSetAside) await FindNewEventsAsync(cancellationToken).ConfigureAwait(false);
         return true;
     }
 
-    private async Task RecordAsync(string name, StoredEvent stored, Exception error, bool interrupted,
+    private async Task RecordAsync(string name, int version, StoredEvent stored, Exception error, bool interrupted,
         CancellationToken cancellationToken)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TContext>();
         var text = Describe(error);
         var result = interrupted
-            ? await _database.EventInterruptedAsync(db, name, stored, text, _options, cancellationToken)
+            ? await Database.EventInterruptedAsync(db, name, version, stored, text, _options, cancellationToken)
                 .ConfigureAwait(false)
-            : await _database.EventFailedAsync(db, name, stored, text, _options, cancellationToken)
+            : await Database.EventFailedAsync(db, name, version, stored, text, _options, cancellationToken)
                 .ConfigureAwait(false);
 
         var level = result switch
@@ -218,5 +218,5 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         }
     }
 
-    private sealed record Reader(ILookup<string, EventHandlerRegistration> Handlers, string[] Types);
+    private sealed record Reader(ILookup<string, EventHandlerRegistration> Handlers, int Version);
 }

@@ -30,6 +30,13 @@ public static class EventStoreScripts
     /// <param name="schema">The same schema as in <c>modelBuilder.AddEventStore(schema)</c>.</param>
     public static string CreateFailures(string schema = "public") => Read("event-failures.sql", schema);
 
+    /// <summary>
+    ///     Gives event readers versions, for deploys and rollbacks. Run it after <see cref="CreateFailures" />, in the
+    ///     same or a later migration, as the same role. Readers need it.
+    /// </summary>
+    /// <param name="schema">The same schema as in <c>modelBuilder.AddEventStore(schema)</c>.</param>
+    public static string CreateVersions(string schema = "public") => Read("event-versions.sql", schema);
+
     private static string Read(string script, string schema)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
