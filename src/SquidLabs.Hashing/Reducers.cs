@@ -6,7 +6,8 @@ public static class Reducers
     {
         var output = new byte[size];
 
-        Buffer.BlockCopy(bytes, 0, output, 0, size);
+        // Shorter input is zero-padded; copying `size` bytes from it would throw.
+        Buffer.BlockCopy(bytes, 0, output, 0, Math.Min(size, bytes.Length));
 
         if (bytes.Length <= size) return output;
 
