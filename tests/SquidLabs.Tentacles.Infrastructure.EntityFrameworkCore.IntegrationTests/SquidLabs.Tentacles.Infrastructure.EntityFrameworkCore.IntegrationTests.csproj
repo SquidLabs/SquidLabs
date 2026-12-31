@@ -25,6 +25,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\SquidLabs.Tentacles\SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore\SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.csproj"/>
+        <ProjectReference Include="..\..\src\SquidLabs.Tentacles\SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres\SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.csproj"/>
         <ProjectReference Include="..\..\src\SquidLabs.Tentacles.Domain.Analyzers\SquidLabs.Tentacles.Domain.Analyzers.csproj"
                           OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>
     </ItemGroup>

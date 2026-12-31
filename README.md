@@ -16,6 +16,7 @@ Requests go through a mediator in the style of MassTransit's request client: `IR
 | `SquidLabs.Tentacles.Domain.Analyzers` | SL001: value objects must be records. SL002: value object properties must be structs, enums, strings or other value objects. |
 | `SquidLabs.Tentacles.Application` | The mediator: `IRequest`, `IRequestClient<T>` with an in-memory `InjectionRequestClient`, `IRequestHandler<T>`, `IRequestPipeline<T>`, `RequestTimeout`. `ICommand`/`ICommand<T>`/`IQuery<T>` (which are requests), `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `ISearchRepository<TAggregate,TId>` (list, first, count and any by specification), `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. Events: `IEventHandler<TEvent>`, `IIntegrationEvent`/`IntegrationEvent` (public events other domains may depend on) and `IEventPublisher`. |
 | `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base (implements `ISearchRepository`), `query.Apply(specification)` for any `IQueryable` including read models, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()`, `AddOutbox()` and `AddInbox()` for the model, and an outbox dispatcher (`AddOutboxDispatcher<TContext>()`) that delivers events to handlers with retries and duplicate protection. |
+| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` | An event log for Postgres: `AddEventLog()` keeps domain events and numbers them per record and across the whole log. Optional, and separate from the outbox. |
 
 ### Wiring it up
 
@@ -63,6 +64,61 @@ modelBuilder.AddInbox(); // table "inbox_event"
 - **Each handler on its own.** Every handler gets its own scope and transaction. If one fails, the message is retried later (exponential backoff, up to `MaxAttempts`, then marked failed with the error kept on the row); handlers that already succeeded are skipped by their inbox.
 - **Several instances.** Rows are claimed with a lease (`LockedBy`, `LockedUntil`), so two dispatchers never deliver the same message at once, and a crashed instance's rows are picked up when its lease runs out.
 - **Clean-up.** Processed outbox rows are deleted after `ProcessedRetention` (7 days) and inbox rows after `InboxRetention` (30 days).
+
+### Event log (Postgres)
+
+The outbox delivers events, but a handler can't tell in which order one record's events happened. The event log in `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` keeps every event and gives it two numbers: `order_number` (1, 2, 3 for one record, with none missing) and `position` (across the whole log, where a save that was undone leaves a gap). A database trigger hands them out, so they are right for every writer, plain SQL included.
+
+It is opt-in, and the outbox works as before. This version stores and numbers events; it doesn't deliver them yet.
+
+```csharp
+// Services. Declare every event type that is saved to this log.
+services.AddEventLog<SalesDbContext>(SalesEvents.Declare);
+services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(cs).UseEventLog(sp));
+
+public static class SalesEvents
+{
+    public static void Declare(EventDeclarations events) => events.Add<OrderPlaced>().Add<OrderShipped>();
+}
+
+// In SalesDbContext.OnModelCreating. The schema is the model's default schema unless you pass one.
+modelBuilder.AddEventLog("sales");
+modelBuilder.ApplyAggregateConventions();
+
+// In a migration of your own. The table is left out of generated migrations.
+migrationBuilder.EnsureSchema("sales");
+migrationBuilder.Sql(EventLogScripts.Create("sales"));
+```
+
+Events that an aggregate raises are stored when it is saved. To write one without loading the aggregate, inject `IEventLog`:
+
+```csharp
+eventLog.Append<Order>(orderId, new OrderNoteChanged(note));
+await unitOfWork.SaveChangesAsync(ct);
+```
+
+- **Declare events at startup.** The host declares them before any other hosted service starts, so run migrations before `app.Run()`. Saving an event that isn't declared fails, and the error names it. To find a forgotten one in your build instead, add a unit test:
+
+  ```csharp
+  var events = new EventDeclarations();
+  SalesEvents.Declare(events);
+  Assert.Empty(events.FindUndeclared(typeof(OrderPlaced).Assembly));
+  ```
+
+- **Fixed names.** Stored events are kept, so each type needs an `[EventName]`. Give an aggregate a `[RecordName("order")]` too: otherwise its class name is stored, and renaming the class starts its numbers again at 1.
+- **Permissions.** The role that runs the migration owns the tables. If the application logs in as another role, it only needs this:
+
+  ```sql
+  grant usage on schema sales to app;
+  grant insert on sales.event_log to app;
+  grant execute on function sales.event_declare(text[]) to app;
+  ```
+
+- **Create events where you raise them.** EF Core inserts events in id order, and ids increase in the order events are created. If an aggregate raises them in another order, the save fails rather than storing them wrongly. Aggregates also need their id before the save, so it can't come from an identity column.
+- **Deletes.** Events raised by an aggregate that is deleted in the same save aren't stored, as with the outbox.
+- **Saves for one record wait for each other** from their first event until they commit. Two saves that write events for the same two records in opposite order can deadlock; Postgres then cancels one, and it has to be tried again.
+- **Leave the sequence at `CACHE 1`.** With a larger cache, a low number can be saved long after a higher one and readers would miss it. Startup fails if it was changed.
+- **Several logs.** Each DbContext can have its own log in its own schema. Pass a `serviceKey` to `AddEventLog` and inject `[FromKeyedServices(key)] IEventLog`.
 
 ## Other components
 
