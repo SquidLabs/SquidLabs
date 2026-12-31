@@ -86,7 +86,13 @@ public sealed class EventLogFixture : IAsyncDisposable
                 grant execute on function {schema}.event_advance() to {AppRole};
                 grant execute on function {schema}.event_register(text, boolean, text[]) to {AppRole};
                 grant execute on function {schema}.event_next(text, text[]) to {AppRole};
-                grant execute on function {schema}.event_done(text, bigint, bigint) to {AppRole};
+                grant execute on function {schema}.event_done(text, bigint, bigint, text, text, integer, boolean) to {AppRole};
+                grant execute on function {schema}.event_failed(text, bigint, bigint, text, text, integer, integer, text, interval[], integer) to {AppRole};
+                grant execute on function {schema}.event_interrupted(text, bigint, bigint, text, text, integer, integer, text, interval[], integer, interval[]) to {AppRole};
+                grant execute on function {schema}.event_resend(text, text, text) to {AppRole};
+                grant execute on function {schema}.event_resume(text) to {AppRole};
+                grant execute on function {schema}.event_set_aside(text, text, text, text) to {AppRole};
+                grant execute on function {schema}.event_status() to {AppRole};
                 """, owner);
 
         App = new NpgsqlConnectionStringBuilder(_admin) { Username = AppRole, Password = "app" }.ConnectionString;

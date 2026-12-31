@@ -24,4 +24,13 @@ public sealed class StoredEvent
 
     [Column("payload")] public required string Payload { get; init; }
     [Column("occurred_at")] public DateTimeOffset OccurredAt { get; init; }
+
+    /// <summary>
+    ///     Null for a new event. If the event's record was set aside, how often this event has failed since: 0 if it only
+    ///     waited, or after a resend.
+    /// </summary>
+    [Column("attempts")] public int? Attempts { get; init; }
+
+    /// <summary>Whether the event's record was set aside and is being tried again.</summary>
+    [NotMapped] public bool WasSetAside => Attempts is not null;
 }

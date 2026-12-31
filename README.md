@@ -128,11 +128,16 @@ An event reader handles the log's events one at a time, in order. Its bookmark i
 services.AddEventReader<SalesDbContext>("order-totals", EventReaderStart.Beginning, r => r
     .Handle<OrderTotals>());          // Any class that implements IEventHandler<T>, for one or more events.
 
-// In a migration, after EventLogScripts.Create. It creates the readers' tables and functions.
+// In a migration, after EventLogScripts.Create.
 migrationBuilder.Sql(EventLogScripts.CreateReaders("sales"));
+migrationBuilder.Sql(EventLogScripts.CreateFailures("sales"));
 ```
 
-Handlers inject the same DbContext and can leave saving to the reader. If a handler fails, everything is undone and the reader tries the same event again, waiting longer each time, up to a minute. It never skips an event, so later events wait too.
+Handlers inject the same DbContext and can leave saving to the reader.
+
+If a handler fails, its work is undone and the event's record is **set aside**: that record's later events wait, for this reader only, while other records and other readers carry on. The record is tried again by itself, after 2 s, 10 s, 30 s, 2 min, 5 min, 15 min, 30 min, 1 h and 2 h, and continues in order once it works. After the last try it is stopped until someone resends it.
+
+An event that is cut off by something else, such as a lost connection, a deadlock or a time limit in Postgres, is first tried again a few times. The fifth time, its record is set aside too.
 
 - **The name is the bookmark.** A reader with a new name starts at the beginning of the log, or with `EventReaderStart.Now` at the events saved from then on. "Now" includes the events of a save that is still open.
 - **Adding and removing event types.** A reader that starts to handle another event type gets it from its bookmark on; for the older events, use a new reader name. While you roll out such a version, copies of the old one log an error when they reach an event of the new type, and leave it to a new copy. For the same reason a type is never removed by itself. Once no version handles it any more, remove it in a migration, or the reader stops at the next event of that type:
@@ -142,7 +147,18 @@ Handlers inject the same DbContext and can leave saving to the reader. If a hand
   ```
 
 - **Not through the outbox too.** If a DbContext uses both the outbox and the event log, its domain events go to both. A handler that is registered for the same event in a reader and with `AddEventHandlers` would do its work twice, so the application then refuses to start.
-- **Set a limit for frozen copies.** A copy that freezes, or loses its network, keeps its reader locked until Postgres ends its transaction. By default Postgres never does. Set `idle_in_transaction_session_timeout` to longer than a handler ever waits without using the database, either in the connection string or for the role:
+- **Watch the readers.** Alert when `db.GetEventReaderStatusAsync()` shows records that are stopped, a reader that is paused, or a reader whose bookmark stays below the high water mark. The table `event_parked` has the last error of each record that is set aside.
+- **Repairing.** These are extension methods on the DbContext, for an operator page or a console:
+
+  | Method | What it does |
+  | --- | --- |
+  | `ResendEventsAsync(reader, recordType, recordId)` | Tries a record again from the event that failed. Its waiting events take turns with new ones |
+  | `ResumeEventReaderAsync(reader)` | Starts a paused reader again. A reader pauses at a failure when 1,000 records are already set aside (`MaxSetAside`). Resend those first: they go before new events, and the reader pauses again if a new event fails while there are still too many |
+  | `SetAsideCurrentEventAsync(reader, reason)` | Sets aside the new event the reader is at. For an event that crashes the process, which never gets as far as failing. The last thing the reader logs before the crash, at debug level, is which event it starts |
+  | `StopRecordAsync(reader, recordType, recordId, reason)` | The same for a record that is set aside already and crashes the process when it is tried again |
+
+- **Time limit.** The handlers of one event get 30 seconds (`HandlerTimeout`). Then their cancellation token is cancelled and the event has failed. A handler that ignores its token can't be stopped, so pass it on.
+- **Set a limit for frozen copies.** A copy that freezes, or loses its network, keeps its reader locked until Postgres ends its transaction. By default Postgres never does. Set `idle_in_transaction_session_timeout` to longer than `HandlerTimeout`, or the application doesn't start. Set it either in the connection string or for the role:
 
   ```
   Host=...;Options=-c idle_in_transaction_session_timeout=60000
@@ -159,10 +175,17 @@ Handlers inject the same DbContext and can leave saving to the reader. If a hand
 
   ```sql
   grant execute on function sales.event_advance(), sales.event_register(text, boolean, text[]),
-      sales.event_next(text, text[]), sales.event_done(text, bigint, bigint) to app;
+      sales.event_next(text, text[]),
+      sales.event_done(text, bigint, bigint, text, text, integer, boolean),
+      sales.event_failed(text, bigint, bigint, text, text, integer, integer, text, interval[], integer),
+      sales.event_interrupted(text, bigint, bigint, text, text, integer, integer, text, interval[], integer, interval[]),
+      sales.event_status() to app;
+  -- Only for a login that repairs readers:
+  grant execute on function sales.event_resend(text, text, text), sales.event_resume(text),
+      sales.event_set_aside(text, text, text, text) to app;
   ```
 
-- **Settings.** `services.ConfigureEventReaders<SalesDbContext>(o => o.PollInterval = ...)`. An idle reader looks for events once a second.
+- **Settings.** `services.ConfigureEventReaders<SalesDbContext>(o => o.PollInterval = ...)`. An idle reader looks for events once a second. The waits, the time limit and the number of records before a pause are there too.
 
 ## Other components
 

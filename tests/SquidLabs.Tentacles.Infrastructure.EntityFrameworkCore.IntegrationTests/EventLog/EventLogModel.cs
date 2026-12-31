@@ -105,6 +105,7 @@ public abstract class CreateShop(string schema) : Migration
         }, schema, t => t.PrimaryKey("pk_orders", o => o.Id));
         migrationBuilder.Sql(EventLogScripts.Create(schema));
         migrationBuilder.Sql(EventLogScripts.CreateReaders(schema));
+        migrationBuilder.Sql(EventLogScripts.CreateFailures(schema));
     }
 }
 

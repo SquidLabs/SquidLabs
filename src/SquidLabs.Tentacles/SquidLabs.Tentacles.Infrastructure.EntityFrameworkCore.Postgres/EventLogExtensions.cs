@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
@@ -47,7 +49,10 @@ public static class EventLogExtensions
         services.TryAddSingleton(sp => new EventLogInterceptor(Serializer(sp)));
         services.AddSingleton(sp => new EventLogStartup<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
             declarations, sp.GetServices<EventReader<TContext>>(),
-            sp.GetServices<EventHandlerRegistration>(), Serializer(sp)));
+            sp.GetServices<EventHandlerRegistration>(), Serializer(sp),
+            // Only registered with AddEventReader.
+            sp.GetService<IOptionsMonitor<EventReaderOptions>>()?.Get(EventReaderService<TContext>.OptionsName),
+            sp.GetService<ILogger<EventLogStartup<TContext>>>()));
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<EventLogStartup<TContext>>());
         services.AddKeyedScoped<IEventLog>(serviceKey, (sp, _) =>
             new EventLog<TContext>(sp.GetRequiredService<TContext>(), Serializer(sp)));
@@ -57,7 +62,7 @@ public static class EventLogExtensions
     /// <summary>
     ///     Adds a reader to <typeparamref name="TContext" />'s event log. It gets each event of the types it handles
     ///     once, in order, in the same transaction as its own database work. Run
-    ///     <see cref="EventLogScripts.CreateReaders" /> in a migration.
+    ///     <see cref="EventLogScripts.CreateReaders" /> and <see cref="EventLogScripts.CreateFailures" /> in a migration.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="name">A fixed name: the bookmark is stored under it.</param>
@@ -86,7 +91,10 @@ public static class EventLogExtensions
                 throw new InvalidOperationException(
                     $"{typeof(TContext).Name} has event readers but no event log. Call AddEventLog<{typeof(TContext).Name}>().");
             return new EventReaderProcessor<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
-                sp.GetServices<EventReader<TContext>>(), Serializer(sp));
+                sp.GetServices<EventReader<TContext>>(), Serializer(sp),
+                sp.GetRequiredService<IOptionsMonitor<EventReaderOptions>>()
+                    .Get(EventReaderService<TContext>.OptionsName),
+                sp.GetRequiredService<ILogger<EventReaderProcessor<TContext>>>());
         });
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EventReaderService<TContext>>());
         return services;

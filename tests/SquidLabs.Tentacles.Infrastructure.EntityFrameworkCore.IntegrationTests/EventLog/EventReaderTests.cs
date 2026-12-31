@@ -19,6 +19,9 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTest
 /// <summary>What a test wants to happen in one copy's handler, and what it saw.</summary>
 public sealed class Hooks
 {
+    /// <summary>The token that the handler got.</summary>
+    public CancellationToken Token { get; set; }
+
     public Func<DbContext, int, Task> OnEvent { get; set; } = (_, _) => Task.CompletedTask;
     public ConcurrentQueue<string> Trace { get; } = [];
 }
@@ -26,8 +29,9 @@ public sealed class Hooks
 /// <summary>Writes each event to the "handled" table, in the reader's transaction.</summary>
 public abstract class WriteDown<TContext>(TContext db, Hooks hooks) where TContext : ShopDbContext
 {
-    protected async Task WriteAsync(int n)
+    protected async Task WriteAsync(int n, CancellationToken cancellationToken)
     {
+        hooks.Token = cancellationToken;
         hooks.Trace.Enqueue("handler");
         await db.Database.ExecuteSqlAsync($"insert into public.handled (n) values ({n})");
         await hooks.OnEvent(db, n);
@@ -37,19 +41,22 @@ public abstract class WriteDown<TContext>(TContext db, Hooks hooks) where TConte
 public sealed class SalesHandler(SalesDbContext db, Hooks hooks)
     : WriteDown<SalesDbContext>(db, hooks), IEventHandler<OrderChanged>
 {
-    public Task HandleAsync(OrderChanged e, CancellationToken cancellationToken) => WriteAsync(e.N);
+    public Task HandleAsync(OrderChanged e, CancellationToken cancellationToken) =>
+        WriteAsync(e.N, cancellationToken);
 }
 
 public sealed class NotedHandler(SalesDbContext db, Hooks hooks)
     : WriteDown<SalesDbContext>(db, hooks), IEventHandler<OrderNoted>
 {
-    public Task HandleAsync(OrderNoted e, CancellationToken cancellationToken) => WriteAsync(e.N);
+    public Task HandleAsync(OrderNoted e, CancellationToken cancellationToken) =>
+        WriteAsync(e.N, cancellationToken);
 }
 
 public sealed class ReturnsHandler(ReturnsDbContext db, Hooks hooks)
     : WriteDown<ReturnsDbContext>(db, hooks), IEventHandler<OrderChanged>
 {
-    public Task HandleAsync(OrderChanged e, CancellationToken cancellationToken) => WriteAsync(e.N);
+    public Task HandleAsync(OrderChanged e, CancellationToken cancellationToken) =>
+        WriteAsync(e.N, cancellationToken);
 }
 
 /// <summary>Adds an order through EF Core and leaves saving to the reader.</summary>
@@ -125,16 +132,17 @@ public sealed class RenamingDbContext(DbContextOptions<RenamingDbContext> option
     }
 }
 
-public sealed class EventReaderTests : IAsyncLifetime
+/// <summary>What the tests of event readers share.</summary>
+public abstract class EventReaderTestBase : IAsyncLifetime
 {
-    private const string Reader = "write-down";
-    private EventLogFixture _f = null!;
+    protected const string Reader = "write-down";
+    protected EventLogFixture _f = null!;
 
     public async Task InitializeAsync()
     {
         _f = await EventLogFixture.CreateAsync();
         await _f.ExecuteAsync("""
-            create table public.handled (id bigserial primary key, n int not null);
+            create table public.handled (id bigserial primary key, n int not null, reader text);
             grant insert on public.handled to public;
             grant usage on sequence public.handled_id_seq to public;
             """);
@@ -142,7 +150,7 @@ public sealed class EventReaderTests : IAsyncLifetime
 
     public async Task DisposeAsync() => await _f.DisposeAsync();
 
-    private sealed class Copy(ServiceProvider services)
+    protected sealed class Copy(ServiceProvider services)
     {
         public ServiceProvider Services => services;
         public Hooks Hooks => services.GetRequiredService<Hooks>();
@@ -151,13 +159,18 @@ public sealed class EventReaderTests : IAsyncLifetime
             services.GetRequiredService<EventReaderProcessor<SalesDbContext>>().HandleNextAsync(reader);
     }
 
-    private async Task<Copy> StartAsync(EventReaderStart start = EventReaderStart.Beginning,
+    protected async Task<Copy> StartAsync(EventReaderStart start = EventReaderStart.Beginning,
         Action<IServiceCollection>? configure = null, string? connection = null, bool handleNoted = false) =>
         new(await _f.StartCopyAsync(services =>
         {
             services.AddSingleton<Hooks>();
             if (connection is not null)
                 services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(connection).UseEventLog(sp));
+            services.ConfigureEventReaders<SalesDbContext>(o =>
+            {
+                o.RetryDelays = [.. Enumerable.Repeat(TimeSpan.FromMilliseconds(20), 9)];
+                o.InterruptedDelays = [.. Enumerable.Repeat(TimeSpan.FromMilliseconds(20), 4)];
+            });
             configure?.Invoke(services);
             services.AddEventReader<SalesDbContext>(Reader, start, r =>
             {
@@ -166,21 +179,21 @@ public sealed class EventReaderTests : IAsyncLifetime
             });
         }));
 
-    private static Order NewOrder(params int[] numbers)
+    protected static Order NewOrder(params int[] numbers)
     {
         var order = new Order(new OrderId(Guid.NewGuid()));
         foreach (var n in numbers) order.RaiseEvent(new OrderChanged(n));
         return order;
     }
 
-    private Task SaveAsync(params int[] numbers) => _f.InScopeAsync(async (db, _) =>
+    protected Task SaveAsync(params int[] numbers) => _f.InScopeAsync(async (db, _) =>
     {
         db.Add(NewOrder(numbers));
         await db.SaveChangesAsync();
     });
 
     /// <summary>A save that has written its events but isn't committed yet.</summary>
-    private async Task<OpenSave> OpenSaveAsync(params int[] numbers)
+    protected async Task<OpenSave> OpenSaveAsync(params int[] numbers)
     {
         var scope = _f.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<SalesDbContext>();
@@ -190,7 +203,7 @@ public sealed class EventReaderTests : IAsyncLifetime
         return new OpenSave(scope, db, transaction);
     }
 
-    private sealed record OpenSave(AsyncServiceScope Scope, SalesDbContext Db, IDbContextTransaction Transaction)
+    protected sealed record OpenSave(AsyncServiceScope Scope, SalesDbContext Db, IDbContextTransaction Transaction)
         : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
@@ -200,19 +213,28 @@ public sealed class EventReaderTests : IAsyncLifetime
         }
     }
 
-    private async Task<int[]> HandledAsync() =>
+    protected async Task<int[]> HandledAsync() =>
         (int[])(await _f.ExecuteAsync("select coalesce(array_agg(n order by id), '{}') from public.handled"))!;
 
-    private async Task AssertHandledAsync(params int[] expected) => Assert.Equal(expected, await HandledAsync());
+    protected async Task AssertHandledAsync(params int[] expected) => Assert.Equal(expected, await HandledAsync());
 
-    private async Task<long> BookmarkAsync(string reader = Reader) =>
+    protected async Task<long> BookmarkAsync(string reader = Reader) =>
         (long)(await _f.ExecuteAsync($"select position from sales.event_reader where name = '{reader}'"))!;
+
+    /// <summary>How many records are set aside for the reader, and how many of those are stopped.</summary>
+    protected async Task<(long SetAside, long Stopped)> SetAsideAsync(string reader = Reader)
+    {
+        await using var scope = _f.Services.CreateAsyncScope();
+        var status = (await scope.ServiceProvider.GetRequiredService<SalesDbContext>().GetEventReaderStatusAsync())
+            .Single(s => s.Reader == reader);
+        return (status.SetAside, status.Stopped);
+    }
 
     /// <summary>
     ///     Reads until that many events are handled. It can take several tries: any open transaction on the server, also
     ///     one of a test that runs at the same time, holds up a reader that waits at a gap.
     /// </summary>
-    private async Task ReadUntilAsync(Copy copy, int count)
+    protected async Task ReadUntilAsync(Copy copy, int count)
     {
         var time = Stopwatch.StartNew();
         while ((await HandledAsync()).Length < count)
@@ -223,11 +245,20 @@ public sealed class EventReaderTests : IAsyncLifetime
         }
     }
 
-    private static async Task ReadsNothingAsync(Copy copy)
+    protected static async Task ReadsNothingAsync(Copy copy)
     {
         for (var i = 0; i < 5; i++) Assert.False(await copy.NextAsync());
     }
 
+    protected static async Task<T> InSalesAsync<T>(Copy copy, Func<SalesDbContext, Task<T>> work)
+    {
+        await using var scope = copy.Services.CreateAsyncScope();
+        return await work(scope.ServiceProvider.GetRequiredService<SalesDbContext>());
+    }
+}
+
+public sealed class EventReaderTests : EventReaderTestBase
+{
     // ---- Order and gaps
 
     [Fact]
@@ -455,8 +486,10 @@ public sealed class EventReaderTests : IAsyncLifetime
         await _f.ExecuteAsync($"select pg_terminate_backend({pid}, 5000)");
 
         await ReadUntilAsync(other, 2);
+        // The copy that lost its transaction must not record a failure: the event is handled.
         release.SetResult();
-        await Assert.ThrowsAnyAsync<Exception>(() => work);
+        Assert.True(await work);
+        Assert.Equal((0, 0), await SetAsideAsync());
         await AssertHandledAsync(1, 2);
         Assert.Equal(2, await BookmarkAsync());
     }
@@ -464,7 +497,9 @@ public sealed class EventReaderTests : IAsyncLifetime
     [Fact]
     public async Task When_a_copy_freezes_another_takes_over_after_the_idle_limit()
     {
-        var frozen = await StartAsync(connection: $"{_f.App};Options=-c idle_in_transaction_session_timeout=1500");
+        var frozen = await StartAsync(connection: $"{_f.App};Options=-c idle_in_transaction_session_timeout=1500",
+            configure: s => s.ConfigureEventReaders<SalesDbContext>(o =>
+                o.HandlerTimeout = TimeSpan.FromMilliseconds(1000)));
         var other = await StartAsync();
         var (busy, release) = (new TaskCompletionSource(), new TaskCompletionSource());
         frozen.Hooks.OnEvent = async (_, _) =>
@@ -479,31 +514,14 @@ public sealed class EventReaderTests : IAsyncLifetime
         Assert.False(await other.NextAsync());
         await ReadUntilAsync(other, 1);
 
+        // The copy that lost its transaction must not record a failure: the event is handled.
         release.SetResult();
-        await Assert.ThrowsAnyAsync<Exception>(() => work);
+        Assert.True(await work);
+        Assert.Equal((0, 0), await SetAsideAsync());
         await AssertHandledAsync(1);
     }
 
     // ---- Errors
-
-    [Fact]
-    public async Task Failed_work_is_undone_and_the_event_comes_back()
-    {
-        var copy = await StartAsync();
-        copy.Hooks.OnEvent = (_, _) => throw new InvalidOperationException("Broken");
-        await SaveAsync(1);
-        await SaveAsync(2);
-
-        for (var i = 0; i < 2; i++)
-            Assert.Equal("Broken",
-                (await Assert.ThrowsAsync<InvalidOperationException>(() => copy.NextAsync())).Message);
-        Assert.Empty(await HandledAsync());
-        Assert.Equal(0, await BookmarkAsync());
-
-        copy.Hooks.OnEvent = (_, _) => Task.CompletedTask;
-        await ReadUntilAsync(copy, 2);
-        await AssertHandledAsync(1, 2);
-    }
 
     [Fact]
     public async Task Row_level_security_that_would_hide_events_is_an_error_and_nothing_is_skipped()
@@ -705,12 +723,6 @@ public sealed class EventReaderTests : IAsyncLifetime
         Assert.Equal("from-step", setting);
     }
 
-    private static async Task<T> InSalesAsync<T>(Copy copy, Func<SalesDbContext, Task<T>> work)
-    {
-        await using var scope = copy.Services.CreateAsyncScope();
-        return await work(scope.ServiceProvider.GetRequiredService<SalesDbContext>());
-    }
-
     [Fact]
     public async Task Event_advance_refuses_a_transaction_that_has_written()
     {
@@ -843,7 +855,8 @@ public sealed class EventReaderTests : IAsyncLifetime
             s.AddEventReaderStep<SalesDbContext, KillsConnectionOnce>();
         });
         await SaveAsync(1);
-        await Assert.ThrowsAnyAsync<Exception>(() => ReadUntilAsync(copy, 1));
+        Assert.True(await copy.NextAsync());
+        Assert.Empty(await HandledAsync());
         await UseAllAsync();
         await ReadUntilAsync(copy, 1);
         await UseAllAsync();
@@ -894,7 +907,11 @@ public sealed class EventReaderTests : IAsyncLifetime
             r => r.Handle<SalesHandler>().Handle<AddOrderHandler>());
         builder.Services.AddEventReader<ReturnsDbContext>(Reader, EventReaderStart.Beginning,
             r => r.Handle<ReturnsHandler>());
-        builder.Services.ConfigureEventReaders<SalesDbContext>(o => o.PollInterval = TimeSpan.FromMilliseconds(20));
+        builder.Services.ConfigureEventReaders<SalesDbContext>(o =>
+        {
+            o.PollInterval = TimeSpan.FromMilliseconds(20);
+            o.RetryDelays = [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)];
+        });
         builder.Services.ConfigureEventReaders<ReturnsDbContext>(o => o.PollInterval = TimeSpan.FromMilliseconds(20));
         using var host = builder.Build();
         await host.StartAsync();
@@ -903,7 +920,8 @@ public sealed class EventReaderTests : IAsyncLifetime
         await SaveAsync(2);
         await SaveAsync(3);
         await WaitForAsync(3);
-        await AssertHandledAsync(1, 2, 3);
+        // The second record was set aside twice, and the third didn't wait for it.
+        Assert.Equal([1, 2, 3], (await HandledAsync()).Order());
         Assert.True(failures < 0);
         Assert.Equal("n=1,n=2,n=3", await _f.ExecuteAsync(
             "select string_agg(\"Note\", ',' order by \"Note\") from sales.orders where \"Note\" is not null"));
@@ -917,7 +935,7 @@ public sealed class EventReaderTests : IAsyncLifetime
         }
 
         await WaitForAsync(4);
-        await AssertHandledAsync(1, 2, 3, 10);
+        Assert.Equal(10, (await HandledAsync())[^1]);
         await host.StopAsync();
     }
 

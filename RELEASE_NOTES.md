@@ -17,7 +17,9 @@ New package `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres`. I
 | function `event_log_number()` | The trigger that numbers each event |
 | function `event_declare(text[])` | Called at startup |
 
-**Event readers.** `AddEventReader` handles the log's events in order, each in one transaction with its own database work. An application that uses them also adds `EventLogScripts.CreateReaders(schema)` to a migration. See [Event readers](README.md#event-readers). That script creates:
+**Failing events.** `EventLogScripts.CreateFailures(schema)` goes in a migration after `CreateReaders`; readers need it. A failing record is set aside and tried again while other records carry on. The script replaces `event_next` and `event_done`, so if the application logs in as another role than the owner, grant the permissions on them again. It also needs `event_failed`, `event_interrupted` and `event_status`. The README has [the whole list](README.md#event-readers).
+
+**Event readers.** `AddEventReader` handles the log's events in order, each in one transaction with its own database work. An application that uses them also adds `EventLogScripts.CreateReaders(schema)` to a migration. See [Event readers](README.md#event-readers). Together, that script and `CreateFailures` below create:
 
 | Object | What it is |
 | --- | --- |
@@ -28,7 +30,12 @@ New package `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres`. I
 | function `event_advance()` | Moves the high water mark |
 | function `event_register(text, boolean, text[])` | Adds a reader at startup |
 | function `event_next(text, text[])` | A reader's next event |
-| function `event_done(text, bigint, bigint)` | Moves a reader's bookmark |
+| function `event_done(...)` | Marks an event as handled |
+| table `event_parked` | The records that are set aside, for each reader |
+| functions `event_failed(...)`, `event_interrupted(...)` | Record what went wrong with an event |
+| functions `event_resend`, `event_resume`, `event_set_aside` | For an operator |
+| function `event_status()` | How each reader is doing, to alert on |
+| functions `event_first`, `event_find`, `event_forget_caught_up` | Used by the others |
 
 **Also changed**
 

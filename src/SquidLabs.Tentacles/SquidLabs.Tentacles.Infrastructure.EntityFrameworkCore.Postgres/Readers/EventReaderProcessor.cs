@@ -3,6 +3,7 @@ using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
@@ -22,10 +23,14 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
     private readonly Dictionary<string, Reader> _readers;
     private readonly IServiceScopeFactory _scopes;
     private readonly IEventSerializer _serializer;
+    private readonly EventReaderOptions _options;
+    private readonly ILogger _logger;
 
     internal EventReaderProcessor(IServiceScopeFactory scopes, IEnumerable<EventReader<TContext>> readers,
-        IEventSerializer serializer)
+        IEventSerializer serializer, EventReaderOptions options, ILogger<EventReaderProcessor<TContext>> logger)
     {
+        _options = options;
+        _logger = logger;
         _scopes = scopes;
         _serializer = serializer;
         _readers = readers.ToDictionary(r => r.Name, r => new Reader(
@@ -36,8 +41,12 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
 
     /// <summary>
     ///     Handles the reader's next event: the handlers' work and the bookmark are committed together. Returns false
-    ///     if there was nothing to do. If anything fails, all of it is undone and the event comes back next time.
+    ///     if there was nothing to do.
     /// </summary>
+    /// <remarks>
+    ///     If a handler fails, its work is undone, the failure is logged and recorded in the database, and this returns
+    ///     true. It only throws for problems that aren't about the event, such as a database that can't be reached.
+    /// </remarks>
     public async Task<bool> HandleNextAsync(string reader, CancellationToken cancellationToken = default)
     {
         if (!_readers.TryGetValue(reader, out var known))
@@ -63,24 +72,93 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         await using var scope = _scopes.CreateAsyncScope();
         var log = scope.ServiceProvider.GetRequiredService<TContext>();
 
-        // Needed if the application turned on EnableRetryOnFailure, which otherwise rejects transactions like this.
-        return await log.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
+        // The strategy is needed if the application turned on EnableRetryOnFailure, which otherwise rejects transactions
+        // like this. It doesn't see errors of the event itself, because the reader has its own waits for those.
+        StoredEvent? stored = null;
+        Exception? error = null;
+        var interrupted = false;
+        await log.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
         {
             await using var transaction = await log.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                 .ConfigureAwait(false);
-            var stored = await log.NextEventAsync(name, reader.Types, ct).ConfigureAwait(false);
-            if (stored is not null)
+            stored = await log.NextEventAsync(name, reader.Types, ct).ConfigureAwait(false);
+            if (stored is null)
             {
-                await RunHandlersAsync(name, reader.Handlers[stored.Type], stored, log, transaction, ct)
-                    .ConfigureAwait(false);
-                await log.EventDoneAsync(name, stored, ct).ConfigureAwait(false);
+                // The bookmark may have moved past events of other types.
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+                return;
             }
 
-            // Also without an event: the bookmark may have moved past events of other types.
-            await transaction.CommitAsync(ct).ConfigureAwait(false);
-            return stored is not null;
+            // For an event that crashes the process: this is the last thing that is logged.
+            _logger.LogDebug("Event reader {Reader} starts event {Position} of {RecordType} {RecordId}", name,
+                stored.Position, stored.RecordType, stored.RecordId);
+            try
+            {
+                await RunWithLimitAsync(name, reader.Handlers[stored.Type], stored, log, transaction, ct)
+                    .ConfigureAwait(false);
+                await log.EventDoneAsync(name, stored, ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                error = e;
+                interrupted = e is not HandlerTimeoutException &&
+                              EventFailure.IsInterruption(e, log.Database.GetDbConnection());
+            }
         }, cancellationToken).ConfigureAwait(false);
+
+        if (stored is null) return false;
+        if (error is not null)
+            await RecordAsync(name, stored, error, interrupted, cancellationToken).ConfigureAwait(false);
+        // A record that catches up keeps the reader busy, so it wouldn't otherwise look for newly saved events, and
+        // those have to take turns with it.
+        if (stored.WasSetAside) await AdvanceAsync(cancellationToken).ConfigureAwait(false);
+        return true;
     }
+
+    private async Task RecordAsync(string name, StoredEvent stored, Exception error, bool interrupted,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = _scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TContext>();
+        var text = EventFailure.Describe(error);
+        var result = interrupted
+            ? await db.EventInterruptedAsync(name, stored, text, _options, cancellationToken).ConfigureAwait(false)
+            : await db.EventFailedAsync(name, stored, text, _options, cancellationToken).ConfigureAwait(false);
+
+        var level = result switch
+        {
+            EventFailureResult.Paused => LogLevel.Critical,
+            EventFailureResult.Moved or EventFailureResult.Retry => LogLevel.Warning,
+            _ => LogLevel.Error
+        };
+        _logger.Log(level, error,
+            "Event reader {Reader} could not handle event {Position} ({EventType}, number {OrderNumber} of {RecordType} {RecordId}): {Result}",
+            name, stored.Position, stored.Type, stored.OrderNumber, stored.RecordType, stored.RecordId, result);
+    }
+
+    private async Task RunWithLimitAsync(string name, IEnumerable<EventHandlerRegistration> handlers,
+        StoredEvent stored, TContext log, IDbContextTransaction transaction, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(_options.HandlerTimeout);
+        try
+        {
+            await RunHandlersAsync(name, handlers, stored, log, transaction, limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (TimedOut())
+        {
+            throw new HandlerTimeoutException(_options.HandlerTimeout, e);
+        }
+
+        // Also if the handler finished in spite of being cancelled: it may have left work out.
+        if (TimedOut()) throw new HandlerTimeoutException(_options.HandlerTimeout, null);
+
+        bool TimedOut() => limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
+    }
+
+    private sealed class HandlerTimeoutException(TimeSpan limit, Exception? inner)
+        : TimeoutException($"The handler took longer than its limit of {limit}.", inner);
 
     private async Task RunHandlersAsync(string name, IEnumerable<EventHandlerRegistration> handlers, StoredEvent stored,
         TContext log, IDbContextTransaction transaction, CancellationToken cancellationToken)

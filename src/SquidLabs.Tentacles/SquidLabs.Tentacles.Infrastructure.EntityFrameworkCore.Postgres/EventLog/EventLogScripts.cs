@@ -22,6 +22,13 @@ public static class EventLogScripts
     /// <param name="schema">The same schema as in <c>modelBuilder.AddEventLog(schema)</c>.</param>
     public static string CreateReaders(string schema = "public") => Read("event-readers.sql", schema);
 
+    /// <summary>
+    ///     Lets event readers set failing records aside. Run it after <see cref="CreateReaders" />, in the same or a
+    ///     later migration, as the same role. Readers need it.
+    /// </summary>
+    /// <param name="schema">The same schema as in <c>modelBuilder.AddEventLog(schema)</c>.</param>
+    public static string CreateFailures(string schema = "public") => Read("event-failures.sql", schema);
+
     private static string Read(string script, string schema)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
