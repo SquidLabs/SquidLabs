@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 // The only text put into the SQL is the schema, a quoted identifier from the model. Values are parameters.
 #pragma warning disable EF1002

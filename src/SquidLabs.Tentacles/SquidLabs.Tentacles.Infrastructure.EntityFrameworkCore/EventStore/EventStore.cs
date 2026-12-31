@@ -4,7 +4,7 @@ using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>
 ///     <see cref="IEventStore" /> that adds events to <typeparamref name="TContext" />'s event store. They are written by

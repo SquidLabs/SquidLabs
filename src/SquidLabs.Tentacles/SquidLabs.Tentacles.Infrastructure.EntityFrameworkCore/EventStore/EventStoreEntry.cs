@@ -1,4 +1,4 @@
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>One stored event.</summary>
 public sealed class EventStoreEntry

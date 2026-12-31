@@ -6,7 +6,7 @@ using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Domain.Objects;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>
 ///     Works out which record an event belongs to. Raised and appended events both come through here, because they

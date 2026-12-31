@@ -3,8 +3,9 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SquidLabs.Tentacles.Application.Events;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.DependencyInjection;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 

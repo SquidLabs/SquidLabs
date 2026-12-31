@@ -1,34 +1,39 @@
 using System.Data;
 using System.Data.Common;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 /// <summary>
 ///     Handles events for the readers of <typeparamref name="TContext" />'s event store, one event per transaction.
 ///     <see cref="EventReaderService{TContext}" /> runs it in the background; tests and tools can call it directly.
 /// </summary>
 /// <remarks>
-///     Several copies of an application can run the same reader. Asking for the next event locks the reader's bookmark
-///     row, so one copy handles it while the others get nothing. If that copy dies, Postgres undoes its transaction and
-///     releases the row.
+///     Several copies of an application can run the same reader. Asking for the next event locks the reader,
+///     so one copy handles it while the others get nothing. If that copy dies, the database undoes its transaction and
+///     releases the reader.
 /// </remarks>
 public sealed class EventReaderProcessor<TContext> where TContext : DbContext
 {
     private readonly Dictionary<string, Reader> _readers;
+    private readonly IEventStoreDatabase _database;
     private readonly IServiceScopeFactory _scopes;
     private readonly IEventSerializer _serializer;
     private readonly EventReaderOptions _options;
     private readonly ILogger _logger;
 
     internal EventReaderProcessor(IServiceScopeFactory scopes, IEnumerable<EventReader<TContext>> readers,
-        IEventSerializer serializer, EventReaderOptions options, ILogger<EventReaderProcessor<TContext>> logger)
+        IEventSerializer serializer, IEventStoreDatabase database, EventReaderOptions options,
+        ILogger<EventReaderProcessor<TContext>> logger)
     {
+        _database = database;
         _options = options;
         _logger = logger;
         _scopes = scopes;
@@ -53,16 +58,16 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             throw new ArgumentException($"There is no event reader '{reader}'.", nameof(reader));
         if (await TryHandleAsync(reader, known, cancellationToken).ConfigureAwait(false)) return true;
 
-        // Nothing below the high water mark. See if it can move, and look again.
-        await AdvanceAsync(cancellationToken).ConfigureAwait(false);
+        // Nothing among the events that readers may get. See if there are newer ones, and look again.
+        await FindNewEventsAsync(cancellationToken).ConfigureAwait(false);
         return await TryHandleAsync(reader, known, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task AdvanceAsync(CancellationToken cancellationToken)
+    private async Task FindNewEventsAsync(CancellationToken cancellationToken)
     {
         await using var scope = _scopes.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<TContext>().AdvanceEventStoreAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var context = scope.ServiceProvider.GetRequiredService<TContext>();
+        await _database.FindNewEventsAsync(context, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> TryHandleAsync(string name, Reader reader, CancellationToken cancellationToken)
@@ -81,7 +86,7 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         {
             await using var transaction = await store.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                 .ConfigureAwait(false);
-            stored = await store.NextEventAsync(name, reader.Types, ct).ConfigureAwait(false);
+            stored = await _database.NextEventAsync(store, name, reader.Types, ct).ConfigureAwait(false);
             if (stored is null)
             {
                 // The bookmark may have moved past events of other types.
@@ -96,14 +101,14 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             {
                 await RunWithLimitAsync(name, reader.Handlers[stored.Type], stored, store, transaction, ct)
                     .ConfigureAwait(false);
-                await store.EventDoneAsync(name, stored, ct).ConfigureAwait(false);
+                await _database.EventDoneAsync(store, name, stored, ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
                 error = e;
                 interrupted = e is not HandlerTimeoutException &&
-                              EventFailure.IsInterruption(e, store.Database.GetDbConnection());
+                              _database.IsInterruption(e, store.Database.GetDbConnection());
             }
         }, cancellationToken).ConfigureAwait(false);
 
@@ -112,7 +117,7 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
             await RecordAsync(name, stored, error, interrupted, cancellationToken).ConfigureAwait(false);
         // A record that catches up keeps the reader busy, so it wouldn't otherwise look for newly saved events, and
         // those have to take turns with it.
-        if (stored.WasSetAside) await AdvanceAsync(cancellationToken).ConfigureAwait(false);
+        if (stored.WasSetAside) await FindNewEventsAsync(cancellationToken).ConfigureAwait(false);
         return true;
     }
 
@@ -121,10 +126,12 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
     {
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TContext>();
-        var text = EventFailure.Describe(error);
+        var text = Describe(error);
         var result = interrupted
-            ? await db.EventInterruptedAsync(name, stored, text, _options, cancellationToken).ConfigureAwait(false)
-            : await db.EventFailedAsync(name, stored, text, _options, cancellationToken).ConfigureAwait(false);
+            ? await _database.EventInterruptedAsync(db, name, stored, text, _options, cancellationToken)
+                .ConfigureAwait(false)
+            : await _database.EventFailedAsync(db, name, stored, text, _options, cancellationToken)
+                .ConfigureAwait(false);
 
         var level = result switch
         {
@@ -135,6 +142,19 @@ public sealed class EventReaderProcessor<TContext> where TContext : DbContext
         _logger.Log(level, error,
             "Event reader {Reader} could not handle event {Position} ({EventType}, number {OrderNumber} of {RecordType} {RecordId}): {Result}",
             name, stored.Position, stored.Type, stored.OrderNumber, stored.RecordType, stored.RecordId, result);
+    }
+
+    private static string Describe(Exception exception)
+    {
+        var inner = exception.GetBaseException();
+        var text = ReferenceEquals(inner, exception)
+            ? $"{exception.GetType().Name}: {exception.Message}"
+            : $"{exception.GetType().Name}: {exception.Message} {inner.GetType().Name}: {inner.Message}";
+        // Databases can't store a zero character in text, Postgres for one.
+        text = text.Replace("\0", "");
+        if (text.Length > 2000) text = text[..2000];
+        // Half a character, from the cut or from the message itself, can't be sent. This replaces it.
+        return Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text));
     }
 
     private async Task RunWithLimitAsync(string name, IEnumerable<EventHandlerRegistration> handlers,

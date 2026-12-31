@@ -1,4 +1,4 @@
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 /// <summary>Settings for the readers of one event store.</summary>
 public sealed class EventReaderOptions
@@ -14,7 +14,8 @@ public sealed class EventReaderOptions
 
     /// <summary>
     ///     How long the steps and handlers of one event may take together. After that they are cancelled and the event
-    ///     has failed. Must be shorter than Postgres's <c>idle_in_transaction_session_timeout</c>. Default 30 seconds.
+    ///     has failed. Must be shorter than the database's own limit for a transaction that waits, which is
+    ///     <c>idle_in_transaction_session_timeout</c> in Postgres. Default 30 seconds.
     /// </summary>
     public TimeSpan HandlerTimeout { get; set; } = TimeSpan.FromSeconds(30);
 

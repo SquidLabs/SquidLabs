@@ -10,8 +10,8 @@ using Npgsql;
 using SquidLabs.Tentacles.Application.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.DependencyInjection;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
-using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 using Xunit;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;

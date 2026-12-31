@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations.Schema;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 /// <summary>An event as a reader gets it from the event store.</summary>
 /// <remarks>The column names are fixed, so a naming convention of the application doesn't change them.</remarks>

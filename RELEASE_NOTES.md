@@ -6,7 +6,29 @@
 
 New package `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres`. It stores domain events numbered per record and across the whole store. It is opt-in: without `AddEventStore` nothing changes. See [Event store](README.md#event-store-postgres).
 
-**Renamed from "event log".** 1.0.26-beta and 1.0.28-beta called it that. `AddEventLog`, `UseEventLog`, `IEventLog`, `EventLogEntry`, `EventLogScripts` and `AdvanceEventLogAsync` now say `EventStore`, and so does the namespace. In the database, `event_log`, `event_log_position`, `event_log_type_position` and `event_log_number()` became `event_store` and so on. The scripts were changed in place, so a database that ran the old ones needs its event tables, sequence and functions dropped and created again. That deletes the events in them.
+**Renamed from "event log".** 1.0.26-beta and 1.0.28-beta called it that. Every type and method with `EventLog` in its name now has `EventStore` instead, such as `AddEventStore`, `UseEventStore`, `IEventStore` and `EventStoreScripts`. In the database, `event_log`, `event_log_position`, `event_log_type_position` and `event_log_number()` became `event_store` and so on.
+
+The scripts were changed in place, so a database that ran the old ones has to start again. Only renaming the calls in your code isn't enough: the application would start, and then fail when it saves an event. Remove the script calls from the old migration and add a new one that drops the old objects and then runs the scripts. **This deletes the stored events and the readers' bookmarks.**
+
+```sql
+drop table if exists sales.event_log, sales.event_record, sales.event_type,
+    sales.event_reader, sales.event_high_water, sales.event_skip;
+drop sequence if exists sales.event_log_position;
+drop function if exists sales.event_log_number(), sales.event_declare(text[]), sales.event_advance(),
+    sales.event_register(text, boolean, text[]), sales.event_next(text, text[]),
+    sales.event_done(text, bigint, bigint);
+```
+
+**General code moved to the EF Core package.** Compared with those two betas, the types for declaring and saving events and for running readers are now in `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore`. Nothing changes for an application that only uses that package. The namespaces, after `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore`:
+
+| Namespace | What is there |
+| --- | --- |
+| `.DependencyInjection` | `UseEventStore`, `AddEventReader`, `ConfigureEventReaders`, `AddEventReaderStep` |
+| `.EventStore` | `EventDeclarations`, `EventStoreEntry`, `EventStoreStartup` and the new `IEventStoreDatabase` |
+| `.Readers` | `EventReaderStart`, `EventReaderOptions`, `EventReaderProcessor`, `IEventReaderStep`, `StoredEvent` |
+| `.Postgres` | `AddEventStore`, for the services and the model |
+| `.Postgres.EventStore` | `EventStoreScripts` |
+| `.Postgres.Readers` | The methods on the DbContext for watching and repairing readers |
 
 **New database objects.** An application that uses the event store adds `EventStoreScripts.Create(schema)` to a migration of its own. The script creates, in that schema:
 

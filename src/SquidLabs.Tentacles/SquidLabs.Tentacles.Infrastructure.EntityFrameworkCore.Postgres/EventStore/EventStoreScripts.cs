@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
 

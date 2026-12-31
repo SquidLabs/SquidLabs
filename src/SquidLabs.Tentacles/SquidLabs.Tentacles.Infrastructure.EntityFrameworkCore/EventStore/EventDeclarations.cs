@@ -1,7 +1,7 @@
 using System.Reflection;
 using SquidLabs.Tentacles.Domain.Events;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 
 /// <summary>
 ///     The event types an application saves to one event store. Every type needs an <c>[EventName]</c>: stored events

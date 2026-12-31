@@ -15,8 +15,8 @@ Requests go through a mediator in the style of MassTransit's request client: `IR
 | `SquidLabs.Tentacles.Domain` | `Specification<T>` (the specification pattern: expression-tree filters with And/Or/Not, includes, ordering, paging, `IsSatisfiedBy`), `Entity<TId>`, `AggregateRoot<TId>` (domain events + `Version`), `ValueObject` records with no identity, `DomainEvent` (UUIDv7 ids), `[EventName]`, `Result`/`Error`. Ships the analyzers below. |
 | `SquidLabs.Tentacles.Domain.Analyzers` | SL001: value objects must be records. SL002: value object properties must be structs, enums, strings or other value objects. |
 | `SquidLabs.Tentacles.Application` | The mediator: `IRequest`, `IRequestClient<T>` with an in-memory `InjectionRequestClient`, `IRequestHandler<T>`, `IRequestPipeline<T>`, `RequestTimeout`. `ICommand`/`ICommand<T>`/`IQuery<T>` (which are requests), `ICommandHandler`/`IQueryHandler`, `IRepository<TAggregate,TId>`, `ISearchRepository<TAggregate,TId>` (list, first, count and any by specification), `IUnitOfWork`, `ConcurrencyConflictException`, and `AddHandlersFromAssemblies` for DI. Events: `IEventHandler<TEvent>`, `IIntegrationEvent`/`IntegrationEvent` (public events other domains may depend on) and `IEventPublisher`. |
-| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base (implements `ISearchRepository`), `query.Apply(specification)` for any `IQueryable` including read models, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()`, `AddOutbox()` and `AddInbox()` for the model, and an outbox dispatcher (`AddOutboxDispatcher<TContext>()`) that delivers events to handlers with retries and duplicate protection. |
-| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` | An event store for Postgres: `AddEventStore()` keeps domain events and numbers them per record and across the whole store. Optional, and separate from the outbox. |
+| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore` | `EfUnitOfWork`, `EfRepository` base (implements `ISearchRepository`), `query.Apply(specification)` for any `IQueryable` including read models, a SaveChanges interceptor that writes domain events to an outbox table and bumps aggregate versions in the same transaction, `ApplyAggregateConventions()`, `AddOutbox()` and `AddInbox()` for the model, and an outbox dispatcher (`AddOutboxDispatcher<TContext>()`) that delivers events to handlers with retries and duplicate protection. Also the general part of the [event store](#event-store-postgres), which needs a database's package. |
+| `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres` | The event store on Postgres, the only database it supports today: `AddEventStore()`, the SQL scripts, and the methods for watching and repairing readers. It keeps domain events and numbers them per record and across the whole store. Optional, and separate from the outbox. |
 
 ### Wiring it up
 
@@ -71,9 +71,20 @@ The outbox delivers events, but a handler can't tell in which order one record's
 
 Here, an event store keeps every event, in order, but a record's own table stays the source of truth. Using it doesn't mean event sourcing.
 
+Postgres is the only database supported today. Saving events and running the readers is general code in `SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore`; everything that is specific to Postgres is in the Postgres package. The general code reaches the database through `IEventStoreDatabase`, which will probably change when a second database is added.
+
 It is opt-in, and the outbox works as before. [Event readers](#event-readers) handle the events in order.
 
 ```csharp
+// General.
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.DependencyInjection;   // UseEventStore, AddEventReader
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;            // EventDeclarations
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;               // EventReaderStart, IEventReaderStep
+// Postgres.
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;              // AddEventStore
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventStore;   // EventStoreScripts
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;      // Watching and repairing readers
+
 // Services. Declare every event type that is saved to this store.
 services.AddEventStore<SalesDbContext>(SalesEvents.Declare);
 services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(cs).UseEventStore(sp));

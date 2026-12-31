@@ -1,6 +1,6 @@
 using System.Data.Common;
 
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 /// <summary>
 ///     Runs inside a reader's transaction, after the event is read and before the handlers and their DbContext are

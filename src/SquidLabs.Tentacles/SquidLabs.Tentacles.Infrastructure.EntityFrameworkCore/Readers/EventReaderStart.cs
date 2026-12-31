@@ -1,4 +1,4 @@
-namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Readers;
 
 /// <summary>Where a reader starts the first time it is registered. After that it carries on from its bookmark.</summary>
 public enum EventReaderStart
