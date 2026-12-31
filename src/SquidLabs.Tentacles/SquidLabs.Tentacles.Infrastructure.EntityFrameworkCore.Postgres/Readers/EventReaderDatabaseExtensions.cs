@@ -37,7 +37,7 @@ public static class EventReaderDatabaseExtensions
     /// <summary>
     ///     For an operator: rolls a reader back to a version that was registered before, or forward again. First stop
     ///     every copy with a newer version: one that starts later makes its version the running one again. Records with
-    ///     an event that only the newest version handles wait until it is back. If a copy is handling an event, this
+    ///     an event that only a newer version handles wait until it is back. If a copy is handling an event, this
     ///     waits for it, without a time limit of its own.
     /// </summary>
     public static async Task SetEventReaderVersionAsync(this DbContext context, string reader, int version,

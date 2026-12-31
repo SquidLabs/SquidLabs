@@ -161,6 +161,24 @@ public sealed class EventVersionTests : EventReaderTestBase
     }
 
     [Fact]
+    public async Task After_a_rollback_events_of_every_newer_version_wait_and_not_only_of_the_newest()
+    {
+        var old = await StartVersionAsync(1);
+        var middle = await StartVersionAsync(2);
+        await StartAsync(version: 3); // It no longer handles notes.
+        await SetVersionAsync(old, 1);
+        await SaveMixedAsync(1, -2, 3);
+        await SaveMixedAsync(4);
+        await ReadUntilAsync(old, 2);
+        await ReadsNothingAsync(old);
+        await AssertHandledAsync(1, 4);
+
+        await SetVersionAsync(old, 2);
+        await ReadUntilAsync(middle, 4);
+        await AssertHandledAsync(1, 4, -2, 3);
+    }
+
+    [Fact]
     public async Task Many_records_that_have_to_wait_do_not_slow_a_reader_down()
     {
         var old = await StartVersionAsync(1);

@@ -13,8 +13,8 @@ create table {schema}.event_reader_version (
 );
 
 -- The version that runs now. Copies with another version get no events. 0: from before there were versions.
--- "types" now has the types of the running version and those of the newest one, so after a rollback an event that only
--- the newest version handles isn't passed. In event_parked, a next_attempt of infinity means that the record waits for
+-- "types" now has the types of the running version and of all newer ones, so after a rollback an event that only a newer
+-- version handles isn't passed. In event_parked, a next_attempt of infinity means that the record waits for
 -- another version of the reader.
 alter table {schema}.event_reader add column version integer not null default 0;
 
@@ -34,12 +34,9 @@ $event_store$
 begin
     update {schema}.event_reader r
     set version = reader_version, trying = null, tries = 0, next_try = null,
-        types = (select array_agg(distinct t order by t)
+        types = (select array_agg(distinct t)
                  from {schema}.event_reader_version v cross join unnest(v.types) t
-                 where v.reader = event_run_version.reader
-                   and (v.version = reader_version
-                        or v.version = (select max(n.version) from {schema}.event_reader_version n
-                                        where n.reader = event_run_version.reader)))
+                 where v.reader = event_run_version.reader and v.version >= reader_version)
     where r.name = event_run_version.reader;
     update {schema}.event_parked p set attempts = 0, next_attempt = clock_timestamp()
     where p.reader = event_run_version.reader and p.next_attempt = 'infinity';
@@ -59,7 +56,8 @@ declare
     mark        bigint;
     last_number bigint := 0;
     still_open  bigint[] := '{}';
-    sorted      text[] := (select array_agg(distinct t order by t) from unnest(event_register.types) t);
+    -- In an order that doesn't depend on the database's collation, because it is compared below.
+    sorted      text[] := (select array_agg(t order by t collate "C") from (select distinct unnest(event_register.types)) q (t));
     known       text[];
     unknown     text;
 begin
@@ -200,7 +198,7 @@ begin
             return;
         end if;
 
-        -- Only the newest version handles this event, and it was rolled back. The record waits for it.
+        -- Only a newer version handles this event, and it was rolled back. The record waits for it.
         changed := true;
         insert into {schema}.event_parked (reader, record_type, record_id, from_order, attempts, next_attempt, error)
         values (event_next.reader, event.record_type, event.record_id, event.order_number, 0, 'infinity',
