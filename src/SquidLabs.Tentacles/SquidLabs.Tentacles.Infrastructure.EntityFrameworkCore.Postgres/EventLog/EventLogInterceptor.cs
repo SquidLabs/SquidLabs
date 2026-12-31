@@ -1,0 +1,43 @@
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using SquidLabs.Tentacles.Domain.Events;
+using SquidLabs.Tentacles.Domain.Objects;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
+
+namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+
+/// <summary>Writes the domain events of saved aggregates to the event log. The database numbers them.</summary>
+public sealed class EventLogInterceptor(IEventSerializer serializer) : DomainEventInterceptor<EventLogEntry>
+{
+    protected override EventLogEntry CreateRecord(EntityEntry<IAggregateRoot> aggregate, IDomainEvent domainEvent) =>
+        EventLogRecord.CreateEntry(serializer, aggregate.Metadata, aggregate.Property("Id").CurrentValue!, domainEvent);
+
+    protected override Guid GetEventId(EventLogEntry record) => record.EventId;
+
+    protected override void Validate(EntityEntry<IAggregateRoot> aggregate)
+    {
+        if (aggregate.Property("Id").IsTemporary)
+            throw new InvalidOperationException(
+                $"'{aggregate.Metadata.ClrType.Name}' raised an event but gets its id from the database. The event " +
+                "log needs the id before the save, so create it in the application.");
+
+        IDomainEvent? previous = null;
+        foreach (var domainEvent in aggregate.Entity.DomainEvents)
+        {
+            if (previous is not null) EnsureIncreasing(previous.EventId, domainEvent);
+            previous = domainEvent;
+        }
+    }
+
+    /// <summary>
+    ///     EF Core inserts in id order. An event that was created before the previous one, or that brings its own id,
+    ///     would silently get the wrong order number.
+    /// </summary>
+    internal static void EnsureIncreasing(Guid previousId, IDomainEvent domainEvent)
+    {
+        if (domainEvent.EventId.CompareTo(previousId) <= 0)
+            throw new InvalidOperationException(
+                $"Event '{domainEvent.GetType().Name}' has an id that doesn't come after the previous event's id, " +
+                "so it would be stored in the wrong order. Create each event where it is raised, and leave EventId " +
+                "at its default.");
+    }
+}

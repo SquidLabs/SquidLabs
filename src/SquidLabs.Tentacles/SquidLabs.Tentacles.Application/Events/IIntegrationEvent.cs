@@ -1,3 +1,5 @@
+using SquidLabs.Tentacles.Domain.Events;
+
 namespace SquidLabs.Tentacles.Application.Events;
 
 /// <summary>
@@ -19,9 +21,9 @@ public interface IIntegrationEvent
     DateTimeOffset OccurredAt { get; }
 }
 
-/// <summary>Base record for integration events. The id is a UUIDv7, so events sort by creation time.</summary>
+/// <summary>Base record for integration events. The id is a UUIDv7 that always increases within a process, so events sort by creation.</summary>
 public abstract record IntegrationEvent : IIntegrationEvent
 {
-    public Guid EventId { get; init; } = Guid.CreateVersion7();
+    public Guid EventId { get; init; } = EventIdGenerator.Next();
     public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
 }
