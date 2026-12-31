@@ -115,6 +115,7 @@ await unitOfWork.SaveChangesAsync(ct);
   ```
 
 - **Create events where you raise them.** EF Core inserts events in id order, and ids increase in the order events are created. If an aggregate raises them in another order, the save fails rather than storing them wrongly. Aggregates also need their id before the save, so it can't come from an identity column.
+- **Deletes.** Events raised by an aggregate that is deleted in the same save aren't stored, as with the outbox.
 - **Saves for one record wait for each other** from their first event until they commit. Two saves that write events for the same two records in opposite order can deadlock; Postgres then cancels one, and it has to be tried again.
 - **Leave the sequence at `CACHE 1`.** With a larger cache, a low number can be saved long after a higher one and readers would miss it. Startup fails if it was changed.
 - **Several logs.** Each DbContext can have its own log in its own schema. Pass a `serviceKey` to `AddEventLog` and inject `[FromKeyedServices(key)] IEventLog`.

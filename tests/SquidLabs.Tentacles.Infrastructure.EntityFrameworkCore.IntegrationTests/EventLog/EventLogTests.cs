@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -257,6 +258,95 @@ public sealed class EventLogTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_rejected_save_leaves_nothing_behind_for_the_next_one()
+    {
+        var other = new Order(new OrderId(Guid.NewGuid()));
+        await _f.InScopeAsync(async (db, _) =>
+        {
+            var good = new Order(_id);
+            good.Change(1);
+            var bad = new Order(new OrderId(Guid.NewGuid()));
+            var first = new OrderChanged(1);
+            bad.RaiseEvent(new OrderChanged(2));
+            bad.RaiseEvent(first);
+            db.AddRange(good, bad);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+            Assert.Empty(db.ChangeTracker.Entries<EventLogEntry>());
+
+            // Give up on both orders and save something else with the same context.
+            db.Entry(good).State = EntityState.Detached;
+            db.Entry(bad).State = EntityState.Detached;
+            other.Change(1);
+            db.Add(other);
+            await db.SaveChangesAsync();
+        });
+
+        Assert.Equal(other.Id.Value.ToString(), Assert.Single(await _f.LogAsync()).RecordId);
+    }
+
+    [Fact]
+    public async Task One_event_raised_for_two_records_is_rejected()
+    {
+        await _f.InScopeAsync(async (db, _) =>
+        {
+            var e = new OrderChanged(1);
+            var from = new Order(_id);
+            var to = new Order(new OrderId(Guid.NewGuid()));
+            from.RaiseEvent(e);
+            to.RaiseEvent(e);
+            db.AddRange(from, to);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+            Assert.Contains("two records", error.Message);
+        });
+    }
+
+    [Fact]
+    public async Task Storing_an_event_twice_fails_and_leaves_no_gap()
+    {
+        await CreateOrderAsync(1);
+        const string again = """
+            insert into sales.event_log (event_id, record_type, record_id, type, payload, occurred_at)
+            select event_id, record_type, record_id, type, payload, occurred_at from sales.event_log
+            on conflict do nothing
+            """;
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => _f.ExecuteAsync(again));
+
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, error.SqlState);
+        Assert.Equal(1, await _f.ExecuteAsync("select last_order_number from sales.event_record"));
+    }
+
+    [Fact]
+    public async Task An_id_that_has_no_text_form_is_rejected()
+    {
+        await _f.InScopeAsync(async (db, _) =>
+        {
+            var parcel = new Parcel(Guid.NewGuid());
+            parcel.Send();
+            db.Add(parcel);
+            await Assert.ThrowsAsync<NotSupportedException>(() => db.SaveChangesAsync());
+        });
+    }
+
+    [Theory]
+    [InlineData(typeof(Clashing.Parcel), "are both called 'Parcel'")]
+    [InlineData(typeof(CardPayment), "[RecordName] on")]
+    public async Task Startup_fails_when_record_names_are_unclear(Type extra, string message)
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<UnclearDbContext>(o => o.UseNpgsql(_f.App)
+            .ReplaceService<IModelCacheKeyFactory, NoModelCache>());
+        services.AddSingleton<Type>(_ => extra);
+        services.AddEventLog<UnclearDbContext>(e => e.Add<OrderChanged>());
+        await using var provider = services.BuildServiceProvider();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            provider.GetRequiredService<EventLogStartup<UnclearDbContext>>().DeclareAsync());
+
+        Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
     public async Task Appending_with_the_wrong_kind_of_id_is_rejected()
     {
         // An id that is formatted differently would quietly start a second series of numbers.
@@ -298,6 +388,36 @@ public sealed class EventLogTests : IAsyncLifetime
         Assert.Throws<InvalidOperationException>(() => services.AddEventLog<SalesDbContext>(_ => { }, "again"));
         Assert.Throws<InvalidOperationException>(() => services.AddEventLog<ReturnsDbContext>(_ => { }));
         services.AddEventLog<ReturnsDbContext>(_ => { }, "returns");
+    }
+
+    [Fact]
+    public void Two_logs_cannot_use_one_name_for_different_events()
+    {
+        var services = new ServiceCollection();
+        services.AddEventLog<SalesDbContext>(e => e.Add<OrderChanged>());
+
+        var error = Assert.Throws<InvalidOperationException>(() => services.AddEventLog<ReturnsDbContext>(
+            e => e.Add(EventDeclarationsTests.ClashWithOrderChanged()), "returns"));
+        Assert.Contains("sales.order-changed.v1", error.Message);
+    }
+
+    /// <summary>Maps the parcel and payment aggregates plus one that makes a record name unclear.</summary>
+    private sealed class UnclearDbContext(DbContextOptions<UnclearDbContext> options, Type extra) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.HasDefaultSchema("sales");
+            modelBuilder.Entity<Parcel>().ToTable("first_parcel");
+            modelBuilder.Entity<Payment>();
+            modelBuilder.Entity(extra);
+            modelBuilder.AddEventLog();
+            modelBuilder.ApplyAggregateConventions();
+        }
+    }
+
+    private sealed class NoModelCache : IModelCacheKeyFactory
+    {
+        public object Create(DbContext context, bool designTime) => new();
     }
 
     private sealed class OtherService : BackgroundService

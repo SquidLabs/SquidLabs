@@ -49,6 +49,11 @@ begin
     on conflict (record_type, record_id) do update set last_order_number = r.last_order_number + 1
     returning r.last_order_number into new.order_number;
 
+    -- ON CONFLICT DO NOTHING would skip the row but keep the raised counter, and so leave a gap.
+    if exists (select 1 from {schema}.event_log e where e.event_id = new.event_id) then
+        raise exception 'Event % is already stored', new.event_id using errcode = 'unique_violation';
+    end if;
+
     -- 3. The overall number. Taken before step 2, two saves could get their two numbers in opposite order.
     new.position := nextval({schema_literal} || '.event_log_position');
     return new;

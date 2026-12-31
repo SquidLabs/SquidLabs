@@ -36,6 +36,12 @@ public static class EventLogExtensions
         var declarations = new EventDeclarations();
         declare(declarations);
 
+        // The logs share one serializer, which knows each name once.
+        foreach (var other in services.Select(d => d.IsKeyedService ? null : d.ImplementationInstance)
+                     .OfType<EventDeclarations>())
+            other.EnsureNoClash(declarations);
+        services.AddSingleton(declarations);
+
         services.TryAddSingleton(sp => new EventLogInterceptor(Serializer(sp)));
         services.AddSingleton(sp => new EventLogStartup<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
             declarations, Serializer(sp)));

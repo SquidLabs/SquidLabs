@@ -53,6 +53,14 @@ public sealed class EventDeclarations
             .ToList();
     }
 
+    internal void EnsureNoClash(EventDeclarations other)
+    {
+        foreach (var (name, type) in other._types)
+            if (_types.TryGetValue(name, out var mine) && mine != type)
+                throw new InvalidOperationException(
+                    $"Events '{mine.FullName}' and '{type.FullName}' in two event logs share the name '{name}'.");
+    }
+
     private static bool IsEvent(Type type) =>
         type is { IsAbstract: false, IsInterface: false, ContainsGenericParameters: false } &&
         typeof(IDomainEvent).IsAssignableFrom(type);

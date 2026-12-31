@@ -87,6 +87,20 @@ public abstract class DomainEventInterceptor<TRecord> : SaveChangesInterceptor w
 
     private void BeforeSave(DbContext context)
     {
+        try
+        {
+            StoreEvents(context);
+        }
+        catch
+        {
+            // EF Core doesn't report a failure from here through SaveChangesFailed.
+            OnFailed(context);
+            throw;
+        }
+    }
+
+    private void StoreEvents(DbContext context)
+    {
         // Detect changes first so a root that was only mutated in memory shows up as Modified.
         context.ChangeTracker.DetectChanges();
 

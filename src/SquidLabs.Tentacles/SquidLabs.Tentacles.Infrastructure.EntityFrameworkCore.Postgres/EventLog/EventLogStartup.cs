@@ -24,6 +24,8 @@ public sealed class EventLogStartup<TContext>(
                   throw new InvalidOperationException(
                       $"{typeof(TContext).Name} has no event log. Call modelBuilder.AddEventLog() in OnModelCreating.");
 
+        EventLogRecord.EnsureDistinctNames(context.Model);
+
         var schema = EventLogScripts.QuoteIdentifier(log.GetSchema() ?? "public");
         var names = declarations.Types.Select(serializer.GetName).ToArray();
         // Braces are placeholders to ExecuteSqlRaw.

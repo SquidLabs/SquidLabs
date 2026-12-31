@@ -49,14 +49,19 @@ public sealed class EventDeclarationsTests
     {
         var declarations = new EventDeclarations().Add<OrderChanged>().Add<OrderChanged>();
 
+        Assert.Throws<ArgumentException>(() => declarations.Add(ClashWithOrderChanged()));
+        Assert.Single(declarations.Types);
+    }
+
+    /// <summary>An event type with the same name as <see cref="OrderChanged" />.</summary>
+    internal static Type ClashWithOrderChanged()
+    {
         // Built at run time: a real class would clash in the other tests that scan this assembly.
         var type = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Clash"), AssemblyBuilderAccess.Run)
             .DefineDynamicModule("Clash").DefineType("Clash", TypeAttributes.Public, typeof(PlainEvent));
         type.SetCustomAttribute(new CustomAttributeBuilder(typeof(EventNameAttribute).GetConstructor([typeof(string)])!,
             ["sales.order-changed.v1"]));
-
-        Assert.Throws<ArgumentException>(() => declarations.Add(type.CreateType()));
-        Assert.Single(declarations.Types);
+        return type.CreateType();
     }
 
     [Fact]

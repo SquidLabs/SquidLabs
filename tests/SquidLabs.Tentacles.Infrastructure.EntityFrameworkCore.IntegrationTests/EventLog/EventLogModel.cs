@@ -43,6 +43,23 @@ public sealed class Ticket : AggregateRoot<int>
     public void Open() => Raise(new OrderChanged(1));
 }
 
+/// <summary>Its id is stored as bytes, which have no text form.</summary>
+public sealed class Parcel(Guid id) : AggregateRoot<Guid>(id)
+{
+    public void Send() => Raise(new OrderChanged(1));
+}
+
+public static class Clashing
+{
+    /// <summary>The same class name as the parcel above.</summary>
+    public sealed class Parcel(Guid id) : AggregateRoot<Guid>(id);
+}
+
+public class Payment(Guid id) : AggregateRoot<Guid>(id);
+
+[RecordName("card-payment")]
+public sealed class CardPayment(Guid id) : Payment(id);
+
 public abstract class ShopDbContext(DbContextOptions options, string schema) : DbContext(options)
 {
     public string Schema { get; } = schema;
@@ -57,6 +74,11 @@ public abstract class ShopDbContext(DbContextOptions options, string schema) : D
             b.Property(o => o.Note).HasMaxLength(10);
         });
         modelBuilder.Entity<Ticket>().ToTable("ticket");
+        modelBuilder.Entity<Parcel>(b =>
+        {
+            b.ToTable("parcel");
+            b.Property(p => p.Id).HasConversion(id => id.ToByteArray(), v => new Guid(v)).ValueGeneratedNever();
+        });
         modelBuilder.AddEventLog();
         modelBuilder.ApplyAggregateConventions();
     }

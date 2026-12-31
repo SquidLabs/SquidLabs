@@ -20,9 +20,15 @@ public sealed class EventLogInterceptor(IEventSerializer serializer) : DomainEve
                 $"'{aggregate.Metadata.ClrType.Name}' raised an event but gets its id from the database. The event " +
                 "log needs the id before the save, so create it in the application.");
 
+        var record = EventLogRecord.Identify(aggregate.Metadata, aggregate.Property("Id").CurrentValue!);
+        var pending = aggregate.Context.ChangeTracker.Entries<EventLogEntry>()
+            .ToDictionary(e => e.Entity.EventId, e => (e.Entity.RecordType, e.Entity.RecordId));
         IDomainEvent? previous = null;
         foreach (var domainEvent in aggregate.Entity.DomainEvents)
         {
+            if (pending.TryGetValue(domainEvent.EventId, out var other) && other != record)
+                throw new InvalidOperationException(
+                    $"Event '{domainEvent.GetType().Name}' was raised for two records. Create one event for each.");
             if (previous is not null) EnsureIncreasing(previous.EventId, domainEvent);
             previous = domainEvent;
         }
