@@ -193,7 +193,7 @@ public sealed class EventLogTests : IAsyncLifetime
 
         await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => startup.DeclareAsync())));
 
-        Assert.Equal(1L, await f.ExecuteAsync("select count(*) from sales.event_type"));
+        Assert.Equal(2L, await f.ExecuteAsync("select count(*) from sales.event_type"));
     }
 
     [Fact]

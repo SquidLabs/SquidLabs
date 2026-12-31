@@ -11,6 +11,9 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTest
 [EventName("sales.order-changed.v1")]
 public sealed record OrderChanged(int N) : DomainEvent;
 
+[EventName("sales.order-noted.v1")]
+public sealed record OrderNoted(int N) : DomainEvent;
+
 [EventName("sales.order-lost.v1")]
 public sealed record NeverDeclared : DomainEvent;
 
@@ -90,7 +93,7 @@ public sealed class SalesDbContext(DbContextOptions<SalesDbContext> options) : S
 public sealed class ReturnsDbContext(DbContextOptions<ReturnsDbContext> options)
     : ShopDbContext(options, "Return's {1} \"log\"");
 
-/// <summary>What an application writes: its own tables, then the event log's script.</summary>
+/// <summary>What an application writes: its own tables, then the event log's scripts.</summary>
 public abstract class CreateShop(string schema) : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -101,6 +104,7 @@ public abstract class CreateShop(string schema) : Migration
             Id = t.Column<Guid>(), Note = t.Column<string>(maxLength: 10, nullable: true), version = t.Column<int>()
         }, schema, t => t.PrimaryKey("pk_orders", o => o.Id));
         migrationBuilder.Sql(EventLogScripts.Create(schema));
+        migrationBuilder.Sql(EventLogScripts.CreateReaders(schema));
     }
 }
 

@@ -54,7 +54,8 @@ public sealed class JsonEventSerializer : IEventSerializer
     private static bool IsEvent(Type type) =>
         typeof(IDomainEvent).IsAssignableFrom(type) || typeof(IIntegrationEvent).IsAssignableFrom(type);
 
-    private void Register(Type type)
+    /// <summary>Makes an event type known, so <see cref="Deserialize" /> can find it by its name.</summary>
+    public void Register(Type type)
     {
         var name = GetName(type);
         var existing = _typesByName.GetOrAdd(name, type);

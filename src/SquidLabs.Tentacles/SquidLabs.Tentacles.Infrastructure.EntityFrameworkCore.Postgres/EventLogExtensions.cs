@@ -4,8 +4,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using SquidLabs.Tentacles.Application.Events;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Dispatch;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Outbox;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.EventLog;
+using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres.Readers;
 
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
 
@@ -44,12 +46,64 @@ public static class EventLogExtensions
 
         services.TryAddSingleton(sp => new EventLogInterceptor(Serializer(sp)));
         services.AddSingleton(sp => new EventLogStartup<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
-            declarations, Serializer(sp)));
+            declarations, sp.GetServices<EventReader<TContext>>(),
+            sp.GetServices<EventHandlerRegistration>(), Serializer(sp)));
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<EventLogStartup<TContext>>());
         services.AddKeyedScoped<IEventLog>(serviceKey, (sp, _) =>
             new EventLog<TContext>(sp.GetRequiredService<TContext>(), Serializer(sp)));
         return services;
     }
+
+    /// <summary>
+    ///     Adds a reader to <typeparamref name="TContext" />'s event log. It gets each event of the types it handles
+    ///     once, in order, in the same transaction as its own database work. Run
+    ///     <see cref="EventLogScripts.CreateReaders" /> in a migration.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="name">A fixed name: the bookmark is stored under it.</param>
+    /// <param name="start">Where to start if the database doesn't know this reader yet.</param>
+    /// <param name="configure">Adds the handlers. They use <typeparamref name="TContext" /> for their work.</param>
+    public static IServiceCollection AddEventReader<TContext>(this IServiceCollection services, string name,
+        EventReaderStart start, Action<EventReaderBuilder> configure) where TContext : DbContext
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(configure);
+        if (services.Any(d => !d.IsKeyedService && d.ImplementationInstance is EventReader<TContext> r && r.Name == name))
+            throw new InvalidOperationException($"{typeof(TContext).Name} already has an event reader '{name}'.");
+
+        var builder = new EventReaderBuilder(services);
+        configure(builder);
+        if (builder.Handlers.Count == 0)
+            throw new InvalidOperationException($"Event reader '{name}' has no handlers.");
+        services.AddSingleton(new EventReader<TContext>(name, start, builder.Handlers));
+
+        services.AddLogging();
+        services.AddOptions();
+        services.TryAddSingleton(sp =>
+        {
+            // It registers the readers in the database when the application starts.
+            if (sp.GetService<EventLogStartup<TContext>>() is null)
+                throw new InvalidOperationException(
+                    $"{typeof(TContext).Name} has event readers but no event log. Call AddEventLog<{typeof(TContext).Name}>().");
+            return new EventReaderProcessor<TContext>(sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetServices<EventReader<TContext>>(), Serializer(sp));
+        });
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EventReaderService<TContext>>());
+        return services;
+    }
+
+    /// <summary>Changes the settings of <typeparamref name="TContext" />'s event readers.</summary>
+    public static IServiceCollection ConfigureEventReaders<TContext>(this IServiceCollection services,
+        Action<EventReaderOptions> configure) where TContext : DbContext =>
+        services.Configure(EventReaderService<TContext>.OptionsName, configure);
+
+    /// <summary>
+    ///     Runs <typeparamref name="TStep" /> for every event of <typeparamref name="TContext" />'s readers, before the
+    ///     handlers and their DbContext are created. Several steps run in the order they were added.
+    /// </summary>
+    public static IServiceCollection AddEventReaderStep<TContext, TStep>(this IServiceCollection services)
+        where TContext : DbContext where TStep : class, IEventReaderStep =>
+        services.AddKeyedScoped<IEventReaderStep, TStep>(typeof(TContext));
 
     /// <summary>Adds the event log interceptor to a DbContext's options, so raised events go to its event log.</summary>
     public static DbContextOptionsBuilder UseEventLog(this DbContextOptionsBuilder options,
@@ -85,6 +139,13 @@ public static class EventLogExtensions
     }
 
     // Not registered: a later AddTentaclesOutbox must still be able to add its own, which knows the outbox's events.
-    private static IEventSerializer Serializer(IServiceProvider services) =>
-        services.GetService<IEventSerializer>() ?? new JsonEventSerializer([]);
+    private static IEventSerializer Serializer(IServiceProvider services)
+    {
+        var serializer = services.GetService<IEventSerializer>() ?? new JsonEventSerializer([]);
+        // Readers have to find an event's type by its name.
+        if (serializer is JsonEventSerializer json)
+            foreach (var type in services.GetServices<EventDeclarations>().SelectMany(d => d.Types))
+                json.Register(type);
+        return serializer;
+    }
 }
