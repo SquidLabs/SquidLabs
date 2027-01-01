@@ -17,6 +17,7 @@ public sealed class MinusHandler(SalesDbContext db) : IEventHandler<OrderChanged
         db.Database.ExecuteSqlAsync($"insert into public.handled (n) values ({-e.N})", cancellationToken);
 }
 
+[Collection(EventStoreFixture.Storms)]
 public sealed class EventFailureTests : EventReaderTestBase
 {
     private static readonly TimeSpan Never = TimeSpan.FromHours(1);
@@ -548,6 +549,8 @@ public sealed class EventFailureTests : EventReaderTestBase
             var all = saved.Sum(s => s.Count);
             await WaitUntilAsync(async () => (await HandledByAsync("one")).Length >= good &&
                                              (await HandledByAsync("two")).Length >= all);
+            // A record that has caught up is only forgotten the next time the reader looks at it.
+            await WaitUntilAsync(async () => (await SetAsideAsync("one")).SetAside == 2);
             await Task.Delay(300); // Time for a repeat to show up.
         }
         finally

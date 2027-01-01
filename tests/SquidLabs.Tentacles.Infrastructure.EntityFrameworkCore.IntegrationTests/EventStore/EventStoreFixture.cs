@@ -22,6 +22,12 @@ public sealed class EventStoreFixture : IAsyncDisposable
     internal static string Server { get; } = Environment.GetEnvironmentVariable("TENTACLES_TEST_POSTGRES") ??
                                       "Host=localhost;Port=5432;Username=postgres;Password=postgres";
 
+    /// <summary>
+    ///     The collection of the test classes with a storm test. They take turns, because together they need more
+    ///     connections than Postgres allows by default.
+    /// </summary>
+    public const string Storms = "Event store storms";
+
     private readonly List<ServiceProvider> _copies = [];
 
     private EventStoreFixture() => _admin = $"{Server};Database={_name}";
@@ -105,7 +111,7 @@ public sealed class EventStoreFixture : IAsyncDisposable
                 grant execute on function {schema}.event_copy_gone(uuid) to {AppRole};
                 """, owner);
 
-        App = new NpgsqlConnectionStringBuilder(_admin) { Username = AppRole, Password = "app" }.ConnectionString;
+        App = new NpgsqlConnectionStringBuilder(_admin) { Username = AppRole, Password = "app", MaxPoolSize = 20 }.ConnectionString;
     }
 
     private static DbContextOptions<T> Options<T>(string connection) where T : DbContext =>

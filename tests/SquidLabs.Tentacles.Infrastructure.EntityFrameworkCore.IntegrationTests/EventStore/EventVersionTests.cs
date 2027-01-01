@@ -12,6 +12,7 @@ using Xunit;
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 /// <summary>Version 1 of the reader handles OrderChanged. Version 2 also handles OrderNoted.</summary>
+[Collection(EventStoreFixture.Storms)]
 public sealed class EventVersionTests : EventReaderTestBase
 {
     private Task<Copy> StartVersionAsync(int version) => StartAsync(version: version, handleNoted: version == 2);
@@ -438,6 +439,8 @@ public sealed class EventVersionTests : EventReaderTestBase
                 await scope.ServiceProvider.GetRequiredService<SalesDbContext>().SetEventReaderVersionAsync("one", 2);
             var good = saved.Where(s => !Worker.AlwaysFails(s[0])).Sum(s => s.Count);
             await WaitUntilAsync(async () => (await HandledByAsync("one")).Length >= good);
+            // A record that has caught up is only forgotten the next time the reader looks at it.
+            await WaitUntilAsync(async () => (await SetAsideAsync("one")).SetAside == 2);
             await Task.Delay(300); // Time for a repeat to show up.
         }
         finally

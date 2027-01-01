@@ -19,6 +19,7 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTest
 public sealed class UpgradeDbContext(DbContextOptions<UpgradeDbContext> options) : ShopDbContext(options, "upgrade");
 
 /// <summary>Event 100 to 199 has key "1", 200 to 299 key "2" and so on. Lower ones have no key.</summary>
+[Collection(EventStoreFixture.Storms)]
 public sealed class EventPartitionTests : EventReaderTestBase, IAsyncLifetime
 {
     private static readonly TimeSpan Never = TimeSpan.FromHours(1);
@@ -699,7 +700,9 @@ public sealed class EventPartitionTests : EventReaderTestBase, IAsyncLifetime
         var saved = new List<int>[records];
         using var stop = new CancellationTokenSource();
         int[] versions = [1, 1, 2, 2, 2];
-        var workers = versions.Select(v => Worker.Start(_f.App, v, 4)).ToArray();
+        // Postgres allows 100 connections by default, and other tests run at the same time.
+        var connection = $"{_f.App};Maximum Pool Size=6";
+        var workers = versions.Select(v => Worker.Start(connection, v, 4)).ToArray();
         var operatorCopy = await _f.StartCopyAsync();
         int switches = 0, killed = 0;
         try
@@ -767,7 +770,7 @@ public sealed class EventPartitionTests : EventReaderTestBase, IAsyncLifetime
                     workers[i].Kill();
                     await workers[i].WaitForExitAsync();
                     workers[i].Dispose();
-                    workers[i] = Worker.Start(_f.App, versions[i], 4);
+                    workers[i] = Worker.Start(connection, versions[i], 4);
                     killed++;
                 }
             });
@@ -786,6 +789,8 @@ public sealed class EventPartitionTests : EventReaderTestBase, IAsyncLifetime
             var changes = (await _f.StoredAsync()).Count(e => e.Type == "sales.order-changed.v1");
             await WaitUntilAsync(async () => (await HandledByAsync("one")).Length >= good &&
                                              (await HandledByAsync("two")).Length >= changes);
+            // A record that has caught up is only forgotten the next time the reader looks at it.
+            await WaitUntilAsync(async () => (await SetAsideAsync("one")).SetAside == 2);
             await Task.Delay(300); // Time for a repeat to show up.
             Assert.Equal(2, (await SetAsideAsync("one")).SetAside);
             // Nothing is left on the list but the keys of the two records that always fail.
