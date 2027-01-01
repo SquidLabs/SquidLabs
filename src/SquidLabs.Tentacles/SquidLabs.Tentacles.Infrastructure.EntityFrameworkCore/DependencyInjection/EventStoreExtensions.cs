@@ -67,11 +67,16 @@ public static class EventStoreExtensions
     /// <param name="name">A fixed name: the bookmark is stored under it.</param>
     /// <param name="start">Where to start if the database doesn't know this reader yet.</param>
     /// <param name="configure">Adds the handlers. They use <typeparamref name="TContext" /> for their work.</param>
+    /// <param name="version">
+    ///     Raise it when the reader starts or stops handling an event type, or the application doesn't start. From the
+    ///     moment a copy with a newer version starts, copies with an older one get no more events for this reader.
+    /// </param>
     public static IServiceCollection AddEventReader<TContext>(this IServiceCollection services, string name,
-        EventReaderStart start, Action<EventReaderBuilder> configure) where TContext : DbContext
+        EventReaderStart start, Action<EventReaderBuilder> configure, int version = 1) where TContext : DbContext
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(configure);
+        ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
         if (services.Any(d => !d.IsKeyedService && d.ImplementationInstance is EventReader<TContext> r && r.Name == name))
             throw new InvalidOperationException($"{typeof(TContext).Name} already has an event reader '{name}'.");
 
@@ -79,7 +84,7 @@ public static class EventStoreExtensions
         configure(builder);
         if (builder.Handlers.Count == 0)
             throw new InvalidOperationException($"Event reader '{name}' has no handlers.");
-        services.AddSingleton(new EventReader<TContext>(name, start, builder.Handlers));
+        services.AddSingleton(new EventReader<TContext>(name, version, start, builder.Handlers));
 
         services.AddLogging();
         services.AddOptions();

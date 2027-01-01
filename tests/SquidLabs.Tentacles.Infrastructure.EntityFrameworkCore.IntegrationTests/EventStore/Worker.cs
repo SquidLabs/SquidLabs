@@ -23,13 +23,24 @@ public static class Worker
 
     public static async Task Main(string[] args)
     {
-        if (args is not ["event-worker", var connection]) return;
+        if (args is not ["event-worker", var connection, var number]) return;
+        var version = int.Parse(number);
 
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(connection).UseEventStore(sp));
-        builder.Services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>());
-        builder.Services.AddEventReader<SalesDbContext>("one", EventReaderStart.Beginning, r => r.Handle<First>());
+        builder.Services.AddEventStore<SalesDbContext>(e =>
+        {
+            e.Add<OrderChanged>();
+            if (version > 1) e.Add<OrderNoted>();
+        });
+        builder.Services.AddSingleton(new Version(version));
+        builder.Services.AddEventReader<SalesDbContext>("one", EventReaderStart.Beginning, r =>
+        {
+            r.Handle<First>();
+            // Version 2 of the first reader also handles notes.
+            if (version > 1) r.Handle<FirstNoted>();
+        }, version);
         builder.Services.AddEventReader<SalesDbContext>("two", EventReaderStart.Beginning, r => r.Handle<Second>());
         builder.Services.ConfigureEventReaders<SalesDbContext>(o =>
         {
@@ -41,10 +52,10 @@ public static class Worker
         await builder.Build().RunAsync();
     }
 
-    public static Process Start(string connection)
+    public static Process Start(string connection, int version = 1)
     {
         var start = new ProcessStartInfo("dotnet") { RedirectStandardError = true, RedirectStandardOutput = true };
-        foreach (var argument in new[] { typeof(Worker).Assembly.Location, "event-worker", connection })
+        foreach (var argument in new[] { typeof(Worker).Assembly.Location, "event-worker", connection, $"{version}" })
             start.ArgumentList.Add(argument);
         var process = Process.Start(start)!;
         // Nobody reads the output, and a full pipe would stop the process.
@@ -53,24 +64,38 @@ public static class Worker
         return process;
     }
 
-    private static Task WriteAsync(SalesDbContext db, string reader, int n, CancellationToken cancellationToken) =>
-        db.Database.ExecuteSqlAsync($"insert into public.handled (n, reader) values ({n}, {reader})",
+    public sealed record Version(int Number);
+
+    private static Task WriteAsync(SalesDbContext db, string reader, Version version, int n,
+        CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlAsync(
+            $"insert into public.handled (n, reader, version) values ({n}, {reader}, {version.Number})",
             cancellationToken);
 
-    public sealed class First(SalesDbContext db) : IEventHandler<OrderChanged>
+    public sealed class FirstNoted(SalesDbContext db, Version version) : IEventHandler<OrderNoted>
+    {
+        public async Task HandleAsync(OrderNoted e, CancellationToken cancellationToken)
+        {
+            await WriteAsync(db, "one", version, e.N, cancellationToken);
+            if (AlwaysFails(e.N)) throw new InvalidOperationException("This record always fails.");
+            if (Random.Shared.Next(10) == 0) throw new InvalidOperationException("One in ten fails.");
+        }
+    }
+
+    public sealed class First(SalesDbContext db, Version version) : IEventHandler<OrderChanged>
     {
         public async Task HandleAsync(OrderChanged e, CancellationToken cancellationToken)
         {
-            await WriteAsync(db, "one", e.N, cancellationToken);
+            await WriteAsync(db, "one", version, e.N, cancellationToken);
             if (e.N == Crash) Environment.Exit(1);
             if (AlwaysFails(e.N)) throw new InvalidOperationException("This record always fails.");
             if (e.N != 3 && Random.Shared.Next(10) == 0) throw new InvalidOperationException("One in ten fails.");
         }
     }
 
-    public sealed class Second(SalesDbContext db) : IEventHandler<OrderChanged>
+    public sealed class Second(SalesDbContext db, Version version) : IEventHandler<OrderChanged>
     {
         public Task HandleAsync(OrderChanged e, CancellationToken cancellationToken) =>
-            WriteAsync(db, "two", e.N, cancellationToken);
+            WriteAsync(db, "two", version, e.N, cancellationToken);
     }
 }

@@ -32,13 +32,10 @@ public sealed class EventStoreStartup<TContext>(
         var names = declarations.Types.Select(serializer.GetName).ToArray();
         await database.DeclareEventsAsync(context, names, cancellationToken).ConfigureAwait(false);
 
-        if (readers.Any())
-        {
-            var options = readerOptions ?? new EventReaderOptions();
-            options.Validate();
-            await database.CheckReaderOptionsAsync(context, options, cancellationToken).ConfigureAwait(false);
-        }
-
+        if (!readers.Any()) return;
+        var options = readerOptions ?? new EventReaderOptions();
+        options.Validate();
+        await database.CheckReaderOptionsAsync(context, options, cancellationToken).ConfigureAwait(false);
         foreach (var reader in readers)
         {
             var unknown = reader.Handlers.Select(h => h.EventType).FirstOrDefault(t => !declarations.Types.Contains(t));
@@ -47,8 +44,38 @@ public sealed class EventStoreStartup<TContext>(
                     $"Event reader '{reader.Name}' handles '{unknown.FullName}', which isn't declared in the event store " +
                     $"of {typeof(TContext).Name}.");
             EnsureHandledOnce(context, reader);
-            await database.RegisterReaderAsync(context, reader.Name, reader.Start, reader.TypeNames(serializer),
-                cancellationToken).ConfigureAwait(false);
+        }
+
+        await RegisterAsync(context, options, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     All readers in one transaction. A newer version takes over at once, so if another reader is refused and this
+    ///     copy doesn't start, the readers of the running copies must not have stopped.
+    /// </summary>
+    private async Task RegisterAsync(TContext context, EventReaderOptions options, CancellationToken cancellationToken)
+    {
+        // A newer version waits for the event that an older copy is handling, which can take up to the time limit.
+        var limit = (int)(options.HandlerTimeout.TotalSeconds + 30);
+        // Null is the provider's own default, unless the connection string has another. 0 is no limit.
+        var usual = context.Database.GetCommandTimeout();
+        var current = usual ?? context.Database.GetDbConnection().CreateCommand().CommandTimeout;
+        if (current != 0 && current < limit) context.Database.SetCommandTimeout(limit);
+        try
+        {
+            await context.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
+            {
+                await using var transaction = await context.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                // Always in the same order, so two copies that start together don't wait for each other.
+                foreach (var reader in readers.OrderBy(r => r.Name, StringComparer.Ordinal))
+                    await database.RegisterReaderAsync(context, reader.Name, reader.Version, reader.Start,
+                        reader.TypeNames(serializer), ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            context.Database.SetCommandTimeout(usual);
         }
     }
 

@@ -38,28 +38,37 @@ internal sealed class PostgresEventStoreDatabase(ILogger<PostgresEventStoreDatab
                 $"idle_in_transaction_session_timeout ({idle}).");
     }
 
-    public Task RegisterReaderAsync(DbContext context, string reader, EventReaderStart start, string[] types,
+    public Task RegisterReaderAsync(DbContext context, string reader, int version, EventReaderStart start,
+        string[] types, CancellationToken cancellationToken) =>
+        context.RegisterEventReaderAsync(reader, version, start, types, cancellationToken);
+
+    public Task CopySeenAsync(DbContext context, Guid copy, string[] readers, int[] versions,
         CancellationToken cancellationToken) =>
-        context.RegisterEventReaderAsync(reader, start, types, cancellationToken);
+        context.EventCopySeenAsync(copy, readers, versions, cancellationToken);
+
+    public Task CopyGoneAsync(DbContext context, Guid copy, CancellationToken cancellationToken) =>
+        context.EventCopyGoneAsync(copy, cancellationToken);
 
     public Task FindNewEventsAsync(DbContext context, CancellationToken cancellationToken) =>
         context.AdvanceEventStoreAsync(cancellationToken);
 
-    public Task<StoredEvent?> NextEventAsync(DbContext context, string reader, string[] types,
+    public Task<StoredEvent?> NextEventAsync(DbContext context, string reader, int version,
         CancellationToken cancellationToken) =>
-        EventReaderDatabaseExtensions.NextEventAsync(context, reader, types, cancellationToken);
+        EventReaderDatabaseExtensions.NextEventAsync(context, reader, version, cancellationToken);
 
-    public Task EventDoneAsync(DbContext context, string reader, StoredEvent stored,
+    public Task EventDoneAsync(DbContext context, string reader, int version, StoredEvent stored,
         CancellationToken cancellationToken) =>
-        EventReaderDatabaseExtensions.EventDoneAsync(context, reader, stored, cancellationToken);
+        EventReaderDatabaseExtensions.EventDoneAsync(context, reader, version, stored, cancellationToken);
 
-    public Task<EventFailureResult> EventFailedAsync(DbContext context, string reader, StoredEvent stored,
-        string error, EventReaderOptions options, CancellationToken cancellationToken) =>
-        EventReaderDatabaseExtensions.EventFailedAsync(context, reader, stored, error, options, cancellationToken);
+    public Task<EventFailureResult> EventFailedAsync(DbContext context, string reader, int version,
+        StoredEvent stored, string error, EventReaderOptions options, CancellationToken cancellationToken) =>
+        EventReaderDatabaseExtensions.EventFailedAsync(context, reader, version, stored, error, options,
+            cancellationToken);
 
-    public Task<EventFailureResult> EventInterruptedAsync(DbContext context, string reader, StoredEvent stored,
-        string error, EventReaderOptions options, CancellationToken cancellationToken) =>
-        EventReaderDatabaseExtensions.EventInterruptedAsync(context, reader, stored, error, options, cancellationToken);
+    public Task<EventFailureResult> EventInterruptedAsync(DbContext context, string reader, int version,
+        StoredEvent stored, string error, EventReaderOptions options, CancellationToken cancellationToken) =>
+        EventReaderDatabaseExtensions.EventInterruptedAsync(context, reader, version, stored, error, options,
+            cancellationToken);
 
     public bool IsInterruption(Exception exception, DbConnection connection)
     {

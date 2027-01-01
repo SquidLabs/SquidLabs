@@ -142,7 +142,7 @@ public abstract class EventReaderTestBase : IAsyncLifetime
     {
         _f = await EventStoreFixture.CreateAsync();
         await _f.ExecuteAsync("""
-            create table public.handled (id bigserial primary key, n int not null, reader text);
+            create table public.handled (id bigserial primary key, n int not null, reader text, version int);
             grant insert on public.handled to public;
             grant usage on sequence public.handled_id_seq to public;
             """);
@@ -160,7 +160,8 @@ public abstract class EventReaderTestBase : IAsyncLifetime
     }
 
     protected async Task<Copy> StartAsync(EventReaderStart start = EventReaderStart.Beginning,
-        Action<IServiceCollection>? configure = null, string? connection = null, bool handleNoted = false) =>
+        Action<IServiceCollection>? configure = null, string? connection = null, int version = 1,
+        bool handleNoted = false) =>
         new(await _f.StartCopyAsync(services =>
         {
             services.AddSingleton<Hooks>();
@@ -176,7 +177,7 @@ public abstract class EventReaderTestBase : IAsyncLifetime
             {
                 r.Handle<SalesHandler>();
                 if (handleNoted) r.Handle<NotedHandler>();
-            });
+            }, version);
         }));
 
     protected static Order NewOrder(params int[] numbers)
@@ -254,6 +255,19 @@ public abstract class EventReaderTestBase : IAsyncLifetime
     {
         await using var scope = copy.Services.CreateAsyncScope();
         return await work(scope.ServiceProvider.GetRequiredService<SalesDbContext>());
+    }
+
+    protected async Task<int[]> HandledByAsync(string reader) => (int[])(await _f.ExecuteAsync(
+        $"select coalesce(array_agg(n order by id), '{{}}') from public.handled where reader = '{reader}'"))!;
+
+    protected static async Task WaitUntilAsync(Func<Task<bool>> condition)
+    {
+        var time = Stopwatch.StartNew();
+        while (!await condition())
+        {
+            Assert.True(time.Elapsed < TimeSpan.FromSeconds(120), "It took too long.");
+            await Task.Delay(50);
+        }
     }
 }
 
@@ -640,33 +654,6 @@ public sealed class EventReaderTests : EventReaderTestBase
         Assert.False(await copy.NextAsync());
     }
 
-    // ---- New versions of the application
-
-    [Fact]
-    public async Task While_a_new_version_is_rolled_out_the_old_one_does_not_pass_an_event_only_the_new_one_handles()
-    {
-        var old = await StartAsync();
-        var updated = await StartAsync(handleNoted: true);
-        await _f.InScopeAsync(async (db, _) =>
-        {
-            var order = new Order(new OrderId(Guid.NewGuid()));
-            order.RaiseEvent(new OrderNoted(1));
-            order.RaiseEvent(new OrderChanged(2));
-            db.Add(order);
-            await db.SaveChangesAsync();
-        });
-
-        var e = await Assert.ThrowsAsync<PostgresException>(() => old.NextAsync());
-        Assert.Contains("which this copy of the application does not handle", e.MessageText);
-        // Also not after a restart.
-        old = await StartAsync();
-        await Assert.ThrowsAsync<PostgresException>(() => old.NextAsync());
-
-        Assert.True(await updated.NextAsync());
-        Assert.True(await old.NextAsync());
-        await AssertHandledAsync(1, 2);
-    }
-
     [Fact]
     public async Task A_gap_noted_on_another_server_does_not_stop_the_readers()
     {
@@ -738,13 +725,11 @@ public sealed class EventReaderTests : EventReaderTestBase
         await SaveAsync(1);
         await SaveAsync(2);
         await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
-        string[] types = ["sales.order-changed.v1"];
-
         for (var i = 0; i < 2; i++)
             await InSalesAsync(copy, async db =>
             {
                 await using var transaction = await db.Database.BeginTransactionAsync();
-                var stored = await db.NextEventAsync(Reader, types);
+                var stored = await db.NextEventAsync(Reader, 1);
                 Assert.Equal((0, 1), (stored!.FromPosition, stored.Position));
                 await transaction.CommitAsync();
                 return 0;
@@ -754,17 +739,17 @@ public sealed class EventReaderTests : EventReaderTestBase
         await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
-            var stored = (await db.NextEventAsync(Reader, types))!;
-            await db.EventDoneAsync(Reader, stored);
-            Assert.Equal(2, (await db.NextEventAsync(Reader, types))!.Position);
+            var stored = (await db.NextEventAsync(Reader, 1))!;
+            await db.EventDoneAsync(Reader, 1, stored);
+            Assert.Equal(2, (await db.NextEventAsync(Reader, 1))!.Position);
             // The bookmark isn't where this event was read.
-            var e = await Assert.ThrowsAsync<PostgresException>(() => db.EventDoneAsync(Reader, stored));
+            var e = await Assert.ThrowsAsync<PostgresException>(() => db.EventDoneAsync(Reader, 1, stored));
             Assert.Equal(PostgresErrorCodes.SerializationFailure, e.SqlState);
             return 0;
         });
         await InSalesAsync(copy, async db =>
         {
-            await Assert.ThrowsAsync<InvalidOperationException>(() => db.NextEventAsync(Reader, types));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => db.NextEventAsync(Reader, 1));
             return 0;
         });
     }
@@ -778,7 +763,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
-            Assert.NotNull(await db.NextEventAsync(Reader, ["sales.order-changed.v1"]));
+            Assert.NotNull(await db.NextEventAsync(Reader, 1));
             // A row lock shows up as RowShareLock on its table and the index it was found by.
             Assert.Equal(["event_reader RowShareLock", "event_reader_pkey RowShareLock"],
                 (await LocksAsync(db)).Order(StringComparer.Ordinal));
@@ -802,7 +787,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
             Assert.Equal(1, await db.AdvanceEventStoreAsync());
-            Assert.Null(await db.NextEventAsync(Reader, ["sales.order-changed.v1"]));
+            Assert.Null(await db.NextEventAsync(Reader, 1));
             Assert.Empty(await LocksAsync(db));
             Assert.True((await db.Database
                 .SqlQuery<bool>($"select pg_current_xact_id_if_assigned() is null as \"Value\"").ToListAsync())[0]);
@@ -882,8 +867,8 @@ public sealed class EventReaderTests : EventReaderTestBase
         await using var renamed = new RenamingDbContext(
             new DbContextOptionsBuilder<RenamingDbContext>().UseNpgsql(_f.App).Options);
         await using var transaction = await renamed.Database.BeginTransactionAsync();
-        var stored = (await renamed.NextEventAsync(Reader, ["sales.order-changed.v1"]))!;
-        await renamed.EventDoneAsync(Reader, stored);
+        var stored = (await renamed.NextEventAsync(Reader, 1))!;
+        await renamed.EventDoneAsync(Reader, 1, stored);
         Assert.Equal((1, "order", 1), (stored.Position, stored.RecordType, stored.OrderNumber));
     }
 
