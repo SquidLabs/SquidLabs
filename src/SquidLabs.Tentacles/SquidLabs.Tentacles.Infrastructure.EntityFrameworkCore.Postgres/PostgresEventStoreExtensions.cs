@@ -14,8 +14,8 @@ public static class PostgresEventStoreExtensions
     /// <summary>
     ///     Registers the event store of <typeparamref name="TContext" />: declares its event types when the host starts,
     ///     and provides <see cref="IEventStore" />. Also call <see cref="EventStoreExtensions.UseEventStore" /> on the DbContext's options and
-    ///     <see cref="AddEventStore(ModelBuilder, string?)" /> in its model, and run
-    ///     <see cref="EventStoreScripts.Create" /> in a migration.
+    ///     <see cref="AddEventStore(ModelBuilder, string?)" /> in its model, and run the scripts
+    ///     of <see cref="EventStoreScripts" /> in a migration.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="declare">Declares every event type that is saved to this store.</param>
@@ -43,6 +43,7 @@ public static class PostgresEventStoreExtensions
             b.Property(e => e.EventId).HasColumnName("event_id").ValueGeneratedNever();
             b.Property(e => e.RecordType).HasColumnName("record_type");
             b.Property(e => e.RecordId).HasColumnName("record_id");
+            b.Property(e => e.PartitionKey).HasColumnName("partition_key");
             b.Property(e => e.Type).HasColumnName("type");
             b.Property(e => e.Payload).HasColumnName("payload");
             b.Property(e => e.OccurredAt).HasColumnName("occurred_at");

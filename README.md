@@ -101,7 +101,13 @@ modelBuilder.ApplyAggregateConventions();
 // In a migration of your own. The table is left out of generated migrations.
 migrationBuilder.EnsureSchema("sales");
 migrationBuilder.Sql(EventStoreScripts.Create("sales"));
+migrationBuilder.Sql(EventStoreScripts.CreateReaders("sales"));
+migrationBuilder.Sql(EventStoreScripts.CreateFailures("sales"));
+migrationBuilder.Sql(EventStoreScripts.CreateVersions("sales"));
+migrationBuilder.Sql(EventStoreScripts.CreatePartitions("sales"));
 ```
+
+All five scripts are needed, in this order, also without readers or partition keys.
 
 Events that an aggregate raises are stored when it is saved. To write one without loading the aggregate, inject `IEventStore`:
 
@@ -135,40 +141,35 @@ await unitOfWork.SaveChangesAsync(ct);
 
 #### Event readers
 
-An event reader handles the store's events one at a time, in order. Its bookmark is saved in the same transaction as the handlers' work, so the database work of each event happens once. Every copy of the application can run the same readers: one copy handles the next event while the others wait, and if it dies, Postgres undoes its work and another copy does it.
+An event reader handles the store's events in order: one at a time, or one at a time for each [partition key](#partition-keys). Its bookmark is saved in the same transaction as the handlers' work, so the database work of each event happens once. Every copy of the application can run the same readers: only one copy at a time handles the events of a key, and if it dies, Postgres undoes its work and another copy does it.
 
 ```csharp
 services.AddEventReader<SalesDbContext>("order-totals", EventReaderStart.Beginning, r => r
     .Handle<OrderTotals>());          // Any class that implements IEventHandler<T>, for one or more events.
-
-// In a migration, after EventStoreScripts.Create.
-migrationBuilder.Sql(EventStoreScripts.CreateReaders("sales"));
-migrationBuilder.Sql(EventStoreScripts.CreateFailures("sales"));
-migrationBuilder.Sql(EventStoreScripts.CreateVersions("sales"));
 ```
 
 Handlers inject the same DbContext and can leave saving to the reader.
 
 If a handler fails, its work is undone and the event's record is **set aside**: that record's later events wait, for this reader only, while other records and other readers carry on. The record is tried again by itself, after 2 s, 10 s, 30 s, 2 min, 5 min, 15 min, 30 min, 1 h and 2 h, and continues in order once it works. After the last try it is stopped until someone resends it.
 
-An event that is cut off by something else, such as a lost connection, a deadlock or a time limit in Postgres, is first tried again a few times. The fifth time, its record is set aside too.
+An event that is cut off by something else, such as a lost connection, a deadlock or a time limit in Postgres, is first tried again a few times. The fifth time, its record is set aside too. Until then, the other new events of its partition key wait, and other keys carry on.
 
 - **The name is the bookmark.** A reader with a new name starts at the beginning of the store, or with `EventReaderStart.Now` at the events saved from then on. "Now" includes the events of a save that is still open.
-- **Versions.** When a reader starts or stops handling an event type, raise its version: `AddEventReader(name, start, configure, version: 2)`. Otherwise the application doesn't start. From the moment the first copy with the new version starts, older copies get no more events for that reader, so an old copy never skips an event that only the new one knows. A new event type is handled from the bookmark on; for the older events, use a new reader name. A start with a newer version waits for the event that an older copy is handling, and until then other readers whose version changed too can stand still.
+- **Versions.** When a reader starts or stops handling an event type, raise its version: `AddEventReader(name, start, configure, version: 2)`. Otherwise the application doesn't start. From the moment the first copy with the new version starts, older copies get no more events for that reader, so an old copy never skips an event that only the new one knows. A new event type is handled from the bookmark on; for the older events, use a new reader name. A start with a newer version waits for the events that older copies are handling, and until then other readers whose version changed too can stand still.
 - **Rolling back.** Do this in order:
   1. Stop every copy with the newer version. Wait until `Copies` in `GetEventReaderStatusAsync()` is 0 for the readers whose version changed: it counts the copies with the current version, which is still the newer one. A copy that crashed counts for up to 90 seconds.
   2. Set the older version, for each of those readers: `db.SetEventReaderVersionAsync("order-totals", 1)`. Until then, the older copies do nothing for them. Afterwards `NewerCopies` must be 0.
 
   A copy with the newer version that starts afterwards makes its version the current one again. After the rollback, a record that gets to an event only a newer version handles waits, and other records carry on. `Waiting` counts those records. They continue in order once that version is back. If the newer version had stopped handling an event type, the older one doesn't get the events of that type that were passed in the meantime. If it never comes back, deploy a still newer version that handles what you need; records that wait for a type it doesn't handle carry on past it.
 - **Not through the outbox too.** If a DbContext uses both the outbox and the event store, its domain events go to both. A handler that is registered for the same event in a reader and with `AddEventHandlers` would do its work twice, so the application then refuses to start.
-- **Watch the readers.** Alert when `db.GetEventReaderStatusAsync()` shows records that are stopped, a reader that is paused, a reader that no running copy has the current version of (`Copies` is 0), or a reader whose bookmark stays below the high water mark. The table `event_parked` has the last error of each record that is set aside.
-- **Repairing.** These are extension methods on the DbContext, for an operator page or a console:
+- **Watch the readers.** Alert when `db.GetEventReaderStatusAsync()` shows records that are stopped, a reader that is paused, a reader with paused keys (`PausedKeys`), a reader that no running copy has the current version of (`Copies` is 0), or a reader whose bookmark stays below the high water mark. `db.GetEventReaderKeyStatusAsync(reader)` shows which partition keys are behind, and how old their next event is. The table `event_parked` has the last error of each record that is set aside.
+- **Repairing.** These are extension methods on the DbContext, for an operator page or a console. Commit right after each one: until then, new events of all keys may have to wait.
 
   | Method | What it does |
   | --- | --- |
   | `ResendEventsAsync(reader, recordType, recordId)` | Tries a record again from the event that failed. Its waiting events take turns with new ones |
-  | `ResumeEventReaderAsync(reader)` | Starts a paused reader again. A reader pauses at a failure when 1,000 failed records are already set aside (`MaxSetAside`). Resend those first: they go before new events, and the reader pauses again if a new event fails while there are still too many. Only the failure of a new event pauses it, not that of a record that was resent or waited for another version |
-  | `SetAsideCurrentEventAsync(reader, reason)` | Sets aside the new event the reader is at. For an event that crashes the process, which never gets as far as failing. The last thing the reader logs before the crash, at debug level, is which event it starts |
+  | `ResumeEventReaderAsync(reader)` | Starts a paused reader again, with all its keys. With a `partitionKey`, only that key; that does nothing while the whole reader is paused. A key pauses at a failure when 1,000 of its failed records are already set aside (`MaxSetAside`), and the whole reader at 10,000 over all keys (`MaxSetAsideInTotal`). Resend those first: they go before new events, and the pause comes back if a new event fails while there are still too many. Only the failure of a new event pauses it, not that of a record that was resent or waited for another version |
+  | `SetAsideCurrentEventAsync(reader, reason, partitionKey)` | Sets aside the new event that the key is at. Leave the key out for events without one. For an event that crashes the process, which never gets as far as failing. The last thing the reader logs before the crash, at debug level, is which event it starts, with its key |
   | `SetEventReaderVersionAsync(reader, version)` | Rolls a reader back, or forward again. See "Rolling back" above |
   | `StopRecordAsync(reader, recordType, recordId, reason)` | The same for a record that is set aside already and crashes the process when it is tried again |
 
@@ -190,17 +191,43 @@ An event that is cut off by something else, such as a lost connection, a deadloc
 
   ```sql
   grant execute on function sales.event_advance(), sales.event_register(text, integer, boolean, text[]),
-      sales.event_next(text, integer),
-      sales.event_done(text, integer, bigint, bigint, text, text, integer, boolean),
-      sales.event_failed(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer),
-      sales.event_interrupted(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer, interval[]),
-      sales.event_copy_seen(uuid, text[], integer[]), sales.event_copy_gone(uuid), sales.event_status() to app;
+      sales.event_take(text, integer),
+      sales.event_done(text, integer, bigint, bigint, text, text, integer, boolean, text),
+      sales.event_failed(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer, integer, text),
+      sales.event_interrupted(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer, integer, text, interval[]),
+      sales.event_copy_seen(uuid, text[], integer[]), sales.event_copy_gone(uuid),
+      sales.event_status(), sales.event_key_status(text) to app;
   -- Only for a login that repairs readers:
-  grant execute on function sales.event_resend(text, text, text), sales.event_resume(text),
-      sales.event_set_aside(text, text, text, text), sales.event_set_version(text, integer) to app;
+  grant execute on function sales.event_resend(text, text, text), sales.event_resume(text, text),
+      sales.event_set_aside(text, text, text, text, text), sales.event_set_version(text, integer) to app;
   ```
 
 - **Settings.** `services.ConfigureEventReaders<SalesDbContext>(o => o.PollInterval = ...)`. An idle reader looks for events once a second. The waits, the time limit and the number of records before a pause are there too.
+
+#### Partition keys
+
+Without partition keys, a reader is one queue: while it works through a large import, every other new event waits behind it. With a partition key, such as the customer or the warehouse an event belongs to, a reader has a bookmark for each key. It takes turns between the keys that have something to do, so a backlog in one key doesn't hold up the others.
+
+```csharp
+public static void Declare(EventDeclarations events) => events
+    .Add<OrderPlaced>().Add<OrderShipped>()
+    .PartitionBy(domainEvent => (domainEvent as ICustomerEvent)?.CustomerId.ToString());
+
+services.AddEventReader<SalesDbContext>("order-totals", EventReaderStart.Beginning, r => r
+    .Handle<OrderTotals>()
+    .HandleKeysAtOnce(4));            // In each copy of the application. The default is 1.
+```
+
+- **Order.** Events with the same key are handled one at a time, in order. Events with different keys have no order between them, even when one copy handles one key at a time. A handler that needs events of two keys in order can't rely on it.
+- **Handlers run at the same time.** As soon as events have different keys and there are two copies, or `HandleKeysAtOnce` is above 1, two handlers of the same reader can run at once. If they change the same row, such as a grand total, they wait for each other. Let them update it with `set total = total + ...`, not by reading it first.
+- **No key** (`null` or an empty text) works like a key of its own, so an application that doesn't use `PartitionBy` has one queue as before.
+- **A record keeps its key.** Its events have to stay in order, so saving an event with another key than the record's earlier events fails.
+- **New keys need no setup.** Readers find them by themselves. A busy reader looks for new events four times a second and an idle one once every `PollInterval`, so an event of a quiet key waits for that and then for its turn. A key without anything to do takes no space and no time.
+- **Failures stay in their key.** So does a pause for too many failed records. See the table under Repairing.
+- **One key doesn't get faster.** `HandleKeysAtOnce` helps when many keys have something to do. Each one uses a database connection while it is busy.
+- **Save large imports in small transactions**, for example of 1,000 events. Readers can't go past a save that is still open, whatever the key.
+- **Set the key with a trigger**, if the database knows it better than the application. A `before insert` trigger on `event_store` can fill `partition_key`. Its name has to sort before `event_store_number`, because Postgres runs triggers in the order of their names.
+- **Choose before the first event.** Stored events keep the key they were saved with. To give existing events a key, stop the application when all readers are level and nothing is set aside, and update `partition_key` in both `event_store` and `event_record`.
 
 ## Other components
 

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SquidLabs.Tentacles.Application.Events;
+using SquidLabs.Tentacles.Domain.Events;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.DependencyInjection;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 using SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.Postgres;
@@ -21,9 +22,18 @@ public sealed class EventStoreFixture : IAsyncDisposable
     internal static string Server { get; } = Environment.GetEnvironmentVariable("TENTACLES_TEST_POSTGRES") ??
                                       "Host=localhost;Port=5432;Username=postgres;Password=postgres";
 
+    /// <summary>
+    ///     The collection of the test classes with a storm test. They take turns, because together they need more
+    ///     connections than Postgres allows by default.
+    /// </summary>
+    public const string Storms = "Event store storms";
+
     private readonly List<ServiceProvider> _copies = [];
 
     private EventStoreFixture() => _admin = $"{Server};Database={_name}";
+
+    /// <summary>The partition key of events that are saved from now on.</summary>
+    public Func<IDomainEvent, string?> KeyOf { get; set; } = _ => null;
 
     public ServiceProvider Services { get; private set; } = null!;
     public string App { get; private set; } = null!;
@@ -54,7 +64,8 @@ public sealed class EventStoreFixture : IAsyncDisposable
         if (services.All(d => d.ServiceType != typeof(SalesDbContext)))
             services.AddDbContext<SalesDbContext>((sp, o) => o.UseNpgsql(App).UseEventStore(sp));
         services.AddDbContext<ReturnsDbContext>((sp, o) => o.UseNpgsql(App).UseEventStore(sp));
-        services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>().Add<OrderNoted>());
+        services.AddEventStore<SalesDbContext>(e => e.Add<OrderChanged>().Add<OrderNoted>()
+            .PartitionBy(domainEvent => KeyOf(domainEvent)));
         services.AddEventStore<ReturnsDbContext>(e => e.Add<OrderChanged>(), "returns");
         var copy = services.BuildServiceProvider(new ServiceProviderOptions
             { ValidateScopes = true, ValidateOnBuild = true });
@@ -86,20 +97,21 @@ public sealed class EventStoreFixture : IAsyncDisposable
                 grant execute on function {schema}.event_declare(text[]) to {AppRole};
                 grant execute on function {schema}.event_advance() to {AppRole};
                 grant execute on function {schema}.event_register(text, integer, boolean, text[]) to {AppRole};
-                grant execute on function {schema}.event_next(text, integer) to {AppRole};
-                grant execute on function {schema}.event_done(text, integer, bigint, bigint, text, text, integer, boolean) to {AppRole};
-                grant execute on function {schema}.event_failed(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer) to {AppRole};
-                grant execute on function {schema}.event_interrupted(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer, interval[]) to {AppRole};
+                grant execute on function {schema}.event_take(text, integer) to {AppRole};
+                grant execute on function {schema}.event_done(text, integer, bigint, bigint, text, text, integer, boolean, text) to {AppRole};
+                grant execute on function {schema}.event_failed(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer, integer, text) to {AppRole};
+                grant execute on function {schema}.event_interrupted(text, integer, bigint, bigint, text, text, integer, integer, text, interval[], integer, integer, text, interval[]) to {AppRole};
                 grant execute on function {schema}.event_resend(text, text, text) to {AppRole};
-                grant execute on function {schema}.event_resume(text) to {AppRole};
-                grant execute on function {schema}.event_set_aside(text, text, text, text) to {AppRole};
+                grant execute on function {schema}.event_resume(text, text) to {AppRole};
+                grant execute on function {schema}.event_set_aside(text, text, text, text, text) to {AppRole};
                 grant execute on function {schema}.event_status() to {AppRole};
+                grant execute on function {schema}.event_key_status(text) to {AppRole};
                 grant execute on function {schema}.event_set_version(text, integer) to {AppRole};
                 grant execute on function {schema}.event_copy_seen(uuid, text[], integer[]) to {AppRole};
                 grant execute on function {schema}.event_copy_gone(uuid) to {AppRole};
                 """, owner);
 
-        App = new NpgsqlConnectionStringBuilder(_admin) { Username = AppRole, Password = "app" }.ConnectionString;
+        App = new NpgsqlConnectionStringBuilder(_admin) { Username = AppRole, Password = "app", MaxPoolSize = 20 }.ConnectionString;
     }
 
     private static DbContextOptions<T> Options<T>(string connection) where T : DbContext =>

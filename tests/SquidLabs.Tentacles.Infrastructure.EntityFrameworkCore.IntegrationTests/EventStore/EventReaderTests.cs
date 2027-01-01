@@ -220,7 +220,22 @@ public abstract class EventReaderTestBase : IAsyncLifetime
     protected async Task AssertHandledAsync(params int[] expected) => Assert.Equal(expected, await HandledAsync());
 
     protected async Task<long> BookmarkAsync(string reader = Reader) =>
-        (long)(await _f.ExecuteAsync($"select position from sales.event_reader where name = '{reader}'"))!;
+        (long)(await _f.ExecuteAsync($"select position from sales.event_status() where reader = '{reader}'"))!;
+
+    /// <summary>Makes sure that the next event can be read at once, for tests that ask the database for it themselves.</summary>
+    protected static Task LookAsync(Copy copy, int version = 1) => InSalesAsync(copy, async db =>
+    {
+        await db.AdvanceEventStoreAsync();
+        StoredEvent? stored;
+        do
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            stored = await db.NextEventAsync(Reader, version);
+            await transaction.CommitAsync();
+        } while (stored is { Position: 0 });
+
+        return stored;
+    });
 
     /// <summary>How many records are set aside for the reader, and how many of those are stopped.</summary>
     protected async Task<(long SetAside, long Stopped)> SetAsideAsync(string reader = Reader)
@@ -553,7 +568,11 @@ public sealed class EventReaderTests : EventReaderTestBase
         var advance = await Assert.ThrowsAsync<PostgresException>(() =>
             InSalesAsync(copy, db => db.AdvanceEventStoreAsync()));
         Assert.Contains("Row-level security would hide events from event_advance", advance.MessageText);
-        Assert.Equal(1, await BookmarkAsync());
+        var status = await Assert.ThrowsAsync<PostgresException>(() =>
+            InSalesAsync(copy, db => db.GetEventReaderStatusAsync()));
+        Assert.Contains("Row-level security would hide events from event_status", status.MessageText);
+        await Assert.ThrowsAsync<PostgresException>(() =>
+            InSalesAsync(copy, db => db.GetEventReaderKeyStatusAsync(Reader)));
 
         await _f.ExecuteAsync("alter table sales.event_store no force row level security", _f.Owner);
         await ReadUntilAsync(copy, 2);
@@ -698,7 +717,7 @@ public sealed class EventReaderTests : EventReaderTestBase
             s.AddEventReaderStep<SalesDbContext, CustomerStep>();
         });
         await SaveAsync(1);
-        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
+        await LookAsync(copy);
         string? setting = null;
         copy.Hooks.OnEvent = async (db, _) => setting = (await db.Database
             .SqlQuery<string>($"select current_setting('app.customer') as \"Value\"").ToListAsync())[0];
@@ -706,7 +725,8 @@ public sealed class EventReaderTests : EventReaderTestBase
 
         Assert.True(await copy.NextAsync());
         var id = (await _f.StoredAsync())[0].RecordId;
-        Assert.Equal(["context for nobody", $"step {Reader} 1", $"context for {id}", "handler"], copy.Hooks.Trace);
+        Assert.Equal(["context for nobody", $"step {Reader} 1", $"context for {id}", "handler"],
+            copy.Hooks.Trace.Take(4)); // Afterwards it may look for new events.
         Assert.Equal("from-step", setting);
     }
 
@@ -724,7 +744,7 @@ public sealed class EventReaderTests : EventReaderTestBase
         var copy = await StartAsync();
         await SaveAsync(1);
         await SaveAsync(2);
-        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
+        await LookAsync(copy);
         for (var i = 0; i < 2; i++)
             await InSalesAsync(copy, async db =>
             {
@@ -755,17 +775,20 @@ public sealed class EventReaderTests : EventReaderTestBase
     }
 
     [Fact]
-    public async Task While_an_event_is_handled_the_bookmark_row_is_the_only_lock()
+    public async Task While_an_event_is_handled_only_its_key_and_the_version_are_locked()
     {
         var copy = await StartAsync();
         await SaveAsync(1);
-        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
+        await LookAsync(copy);
         await InSalesAsync(copy, async db =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
             Assert.NotNull(await db.NextEventAsync(Reader, 1));
             // A row lock shows up as RowShareLock on its table and the index it was found by.
-            Assert.Equal(["event_reader RowShareLock", "event_reader_pkey RowShareLock"],
+            Assert.Equal([
+                    "advisory ShareLock", "event_reader_key RowShareLock", "event_reader_key_due RowShareLock",
+                    "event_reader_key_pkey RowShareLock"
+                ],
                 (await LocksAsync(db)).Order(StringComparer.Ordinal));
             return 0;
         });
@@ -862,7 +885,7 @@ public sealed class EventReaderTests : EventReaderTestBase
     {
         var copy = await StartAsync();
         await SaveAsync(1);
-        await InSalesAsync(copy, db => db.AdvanceEventStoreAsync());
+        await LookAsync(copy);
 
         await using var renamed = new RenamingDbContext(
             new DbContextOptionsBuilder<RenamingDbContext>().UseNpgsql(_f.App).Options);

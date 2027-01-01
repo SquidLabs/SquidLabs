@@ -11,6 +11,8 @@ public sealed class EventDeclarations
 {
     private readonly Dictionary<string, Type> _types = new(StringComparer.Ordinal);
 
+    private Func<IDomainEvent, string?>? _partitionKey;
+
     /// <summary>The declared types.</summary>
     public IReadOnlyCollection<Type> Types => _types.Values;
 
@@ -39,6 +41,25 @@ public sealed class EventDeclarations
         foreach (var type in assembly.GetTypes().Where(IsEvent)) Add(type);
         return this;
     }
+
+    /// <summary>
+    ///     Gives each event a partition key, for example a customer or a region. Every event reader then keeps its place
+    ///     per key, so a backlog or a failure in one key doesn't hold up the others. Without it, or if
+    ///     <paramref name="key" /> returns null, an event has the empty key.
+    /// </summary>
+    /// <remarks>
+    ///     All events of one record need the same key, or the save fails. There is no order between keys, and handlers
+    ///     of different keys can run at the same time.
+    /// </remarks>
+    public EventDeclarations PartitionBy(Func<IDomainEvent, string?> key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (_partitionKey is not null) throw new InvalidOperationException("PartitionBy was already called.");
+        _partitionKey = key;
+        return this;
+    }
+
+    internal string PartitionKeyOf(IDomainEvent domainEvent) => _partitionKey?.Invoke(domainEvent) ?? "";
 
     /// <summary>
     ///     Lists the domain events in the assemblies that are not declared. Check that it is empty in a unit test, so

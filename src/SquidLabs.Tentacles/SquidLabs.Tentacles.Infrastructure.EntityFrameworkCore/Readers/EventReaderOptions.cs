@@ -32,14 +32,23 @@ public sealed class EventReaderOptions
 
     /// <summary>
     ///     The wait before each retry of an event that was cut off, for example by a lost connection or a deadlock.
-    ///     The reader's other new events wait too. The time after the last one, the record is set aside. Default: 1 s,
+    ///     Other new events of its partition key wait too. The time after the last one, the record is set aside. Default: 1 s,
     ///     2 s, 5 s, 10 s, so the fifth time.
     /// </summary>
     public IReadOnlyList<TimeSpan> InterruptedDelays { get; set; } =
         [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
 
-    /// <summary>A reader with this many records set aside pauses at the next failure. Default 1000.</summary>
+    /// <summary>
+    ///     A reader with this many failed records in one partition key pauses that key at its next failure. Without keys,
+    ///     that is the whole reader. Default 1000.
+    /// </summary>
     public int MaxSetAside { get; set; } = 1000;
+
+    /// <summary>
+    ///     A reader with this many failed records in all partition keys together pauses all of them at the next failure:
+    ///     the handler itself is probably broken. Default 10,000.
+    /// </summary>
+    public int MaxSetAsideInTotal { get; set; } = 10_000;
 
     internal void Validate()
     {
@@ -51,6 +60,8 @@ public sealed class EventReaderOptions
         if (RetryDelays.Any(d => d < TimeSpan.Zero)) Fail(nameof(RetryDelays));
         if (InterruptedDelays.Any(d => d < TimeSpan.Zero)) Fail(nameof(InterruptedDelays));
         if (MaxSetAside < 1) Fail(nameof(MaxSetAside));
+        // Lower would pause every key before one of them gets to its own limit.
+        if (MaxSetAsideInTotal < MaxSetAside) Fail(nameof(MaxSetAsideInTotal));
     }
 
     private static void Fail(string name) =>

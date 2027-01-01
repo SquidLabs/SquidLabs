@@ -12,6 +12,7 @@ using Xunit;
 namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.IntegrationTests.EventStore;
 
 /// <summary>Version 1 of the reader handles OrderChanged. Version 2 also handles OrderNoted.</summary>
+[Collection(EventStoreFixture.Storms)]
 public sealed class EventVersionTests : EventReaderTestBase
 {
     private Task<Copy> StartVersionAsync(int version) => StartAsync(version: version, handleNoted: version == 2);
@@ -196,8 +197,9 @@ public sealed class EventVersionTests : EventReaderTestBase
             await db.AdvanceEventStoreAsync();
             return (await db.GetEventReaderStatusAsync()).Single(s => s.Reader == Reader).HighWater == 40;
         }));
-        // Position 0 says that a record waits now, and to ask again. "Nothing to do" would cost a second each time.
-        for (var expected = 0; expected <= 1; expected++)
+        // Position 0 says to ask again: the reader looked for keys, and then a record waits. "Nothing to do" would cost a
+        // second each time.
+        foreach (var expected in (int[])[0, 0, 1])
             Assert.Equal(expected, await InSalesAsync(old, async db =>
             {
                 await using var transaction = await db.Database.BeginTransactionAsync();
@@ -314,7 +316,7 @@ public sealed class EventVersionTests : EventReaderTestBase
 
         var latest = await StartAsync(configure: Limit, version: 2, handleNoted: true);
         latest.Hooks.OnEvent = (_, n) => n == 6 ? throw new InvalidOperationException("6 fails") : Task.CompletedTask;
-        await _f.ExecuteAsync("update sales.event_reader set parked_turn = false");
+        await _f.ExecuteAsync("update sales.event_reader_key set parked_turn = false");
         await SaveMixedAsync(6);
         await ReadUntilAsync(latest, 5);
         await WaitUntilAsync(async () =>
@@ -437,6 +439,8 @@ public sealed class EventVersionTests : EventReaderTestBase
                 await scope.ServiceProvider.GetRequiredService<SalesDbContext>().SetEventReaderVersionAsync("one", 2);
             var good = saved.Where(s => !Worker.AlwaysFails(s[0])).Sum(s => s.Count);
             await WaitUntilAsync(async () => (await HandledByAsync("one")).Length >= good);
+            // A record that has caught up is only forgotten the next time the reader looks at it.
+            await WaitUntilAsync(async () => (await SetAsideAsync("one")).SetAside == 2);
             await Task.Delay(300); // Time for a repeat to show up.
         }
         finally

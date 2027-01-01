@@ -89,7 +89,7 @@ public sealed class SpecificationJsonbTests(PostgresFixture fixture) : IClassFix
     public void Specifications_translate_to_jsonb_sql()
     {
         using var scope = fixture.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<PlmDbContext>();
+        var db = scope.ServiceProvider.GetRequiredService<SampleDbContext>();
 
         var sql = db.Set<Style>().Apply(new StylesTagged("organic").And(new WashAtOrBelow(30))).ToQueryString();
 

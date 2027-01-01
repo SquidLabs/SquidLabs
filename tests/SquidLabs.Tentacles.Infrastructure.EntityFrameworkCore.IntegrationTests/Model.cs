@@ -40,7 +40,7 @@ public sealed class Style : AggregateRoot<Guid>
     public StyleAttributes Attributes { get; private set; }
 }
 
-public sealed class PlmDbContext(DbContextOptions<PlmDbContext> options) : DbContext(options)
+public sealed class SampleDbContext(DbContextOptions<SampleDbContext> options) : DbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -59,7 +59,7 @@ public sealed class PlmDbContext(DbContextOptions<PlmDbContext> options) : DbCon
     }
 }
 
-public sealed class StyleRepository(PlmDbContext db) : EfRepository<PlmDbContext, Style, Guid>(db);
+public sealed class StyleRepository(SampleDbContext db) : EfRepository<SampleDbContext, Style, Guid>(db);
 
 // Specifications as a module would write them.
 

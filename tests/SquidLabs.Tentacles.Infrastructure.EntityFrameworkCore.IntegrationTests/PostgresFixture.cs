@@ -23,20 +23,20 @@ public sealed class PostgresFixture : IAsyncLifetime
 
         var services = new ServiceCollection();
         services.AddTentaclesOutbox(typeof(PostgresFixture).Assembly);
-        services.AddDbContext<PlmDbContext>((sp, o) => o.UseNpgsql(connection).UseTentacles(sp));
-        services.AddUnitOfWork<PlmDbContext>();
+        services.AddDbContext<SampleDbContext>((sp, o) => o.UseNpgsql(connection).UseTentacles(sp));
+        services.AddUnitOfWork<SampleDbContext>();
         services.AddScoped<ISearchRepository<Style, Guid>, StyleRepository>();
         Services = services.BuildServiceProvider();
 
         using var scope = Services.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<PlmDbContext>().Database.EnsureCreatedAsync();
+        await scope.ServiceProvider.GetRequiredService<SampleDbContext>().Database.EnsureCreatedAsync();
     }
 
     public async Task DisposeAsync()
     {
         using (var scope = Services.CreateScope())
         {
-            await scope.ServiceProvider.GetRequiredService<PlmDbContext>().Database.EnsureDeletedAsync();
+            await scope.ServiceProvider.GetRequiredService<SampleDbContext>().Database.EnsureDeletedAsync();
         }
 
         await Services.DisposeAsync();

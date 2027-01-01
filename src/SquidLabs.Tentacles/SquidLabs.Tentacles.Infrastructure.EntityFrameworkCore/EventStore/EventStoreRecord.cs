@@ -15,7 +15,7 @@ namespace SquidLabs.Tentacles.Infrastructure.EntityFrameworkCore.EventStore;
 internal static class EventStoreRecord
 {
     public static EventStoreEntry CreateEntry(IEventSerializer serializer, IReadOnlyEntityType aggregateType, object id,
-        IDomainEvent domainEvent)
+        IDomainEvent domainEvent, string partitionKey)
     {
         var (recordType, recordId) = Identify(aggregateType, id);
         return new EventStoreEntry
@@ -23,6 +23,7 @@ internal static class EventStoreRecord
             EventId = domainEvent.EventId,
             RecordType = recordType,
             RecordId = recordId,
+            PartitionKey = partitionKey,
             Type = serializer.GetName(domainEvent.GetType()),
             Payload = serializer.Serialize(domainEvent),
             // Npgsql only accepts UTC for timestamptz.

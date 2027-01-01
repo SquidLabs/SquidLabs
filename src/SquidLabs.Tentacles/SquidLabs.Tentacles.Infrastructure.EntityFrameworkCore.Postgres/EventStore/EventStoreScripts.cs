@@ -37,6 +37,14 @@ public static class EventStoreScripts
     /// <param name="schema">The same schema as in <c>modelBuilder.AddEventStore(schema)</c>.</param>
     public static string CreateVersions(string schema = "public") => Read("event-versions.sql", schema);
 
+    /// <summary>
+    ///     Gives events a partition key, and event readers a bookmark for each key. Run it after
+    ///     <see cref="CreateVersions" />, in the same or a later migration, as the same role. Saving events and readers
+    ///     both need it, also without keys. Existing readers carry on where they were.
+    /// </summary>
+    /// <param name="schema">The same schema as in <c>modelBuilder.AddEventStore(schema)</c>.</param>
+    public static string CreatePartitions(string schema = "public") => Read("event-partitions.sql", schema);
+
     private static string Read(string script, string schema)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
